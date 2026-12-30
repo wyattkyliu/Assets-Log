@@ -88,7 +88,6 @@ body {
 }
 
 .card h2, .card h3 { margin: 0; font-size: 1rem; }
-
 .kpi-label { font-size: 0.8rem; color: var(--muted); }
 .kpi-value { font-size: 1.25rem; font-weight: 700; margin-top: 4px; }
 .pos { color: var(--ok); }
@@ -108,14 +107,6 @@ label {
   color: var(--muted);
 }
 
-.num-wrap {
-  display: flex;
-  gap: 4px;
-  align-items: stretch;
-}
-
-.num-wrap input { flex: 1; min-width: 0; }
-
 input, select, textarea, button {
   font: inherit;
   border-radius: 8px;
@@ -123,6 +114,10 @@ input, select, textarea, button {
   padding: 8px 10px;
   background: var(--surface-2);
   color: var(--text);
+}
+
+input[data-calc-input] {
+  cursor: pointer;
 }
 
 button {
@@ -139,9 +134,13 @@ button.secondary {
   border: 1px solid var(--border);
 }
 
-button.calc-btn {
-  padding: 6px 8px;
-  font-size: 0.85rem;
+.sync-badge {
+  font-size: 0.78rem;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
 }
 
 .table-wrap { overflow-x: auto; }
@@ -163,34 +162,48 @@ canvas { width: 100%; height: auto; display: block; }
   inset: 0;
   background: rgba(0, 0, 0, 0.55);
   display: none;
-  align-items: center;
+  align-items: flex-end;
   justify-content: center;
-  z-index: 50;
-  padding: 16px;
+  z-index: 60;
+  padding: 12px;
+}
+@media (min-width: 640px) {
+  .calc-modal { align-items: center; }
 }
 .calc-modal.open { display: flex; }
+
 .calc-box {
   width: 100%;
-  max-width: 320px;
+  max-width: 360px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 16px;
   padding: 14px;
   display: grid;
   gap: 10px;
 }
+
 .calc-expr {
   width: 100%;
-  font-size: 1.15rem;
+  font-size: 1.25rem;
   text-align: right;
-  padding: 10px;
+  padding: 10px 12px;
 }
+
+.calc-preview {
+  text-align: right;
+  font-size: 0.88rem;
+  color: var(--muted);
+  min-height: 1.2em;
+}
+
 .calc-keys {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 8px;
 }
-.calc-keys button { padding: 12px 0; font-size: 1rem; }
+
+.calc-keys button { padding: 13px 0; font-size: 1.05rem; }
 
 @media print {
   .app-header .toolbar, .no-print, .calc-modal { display: none !important; }
