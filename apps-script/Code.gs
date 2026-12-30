@@ -6,10 +6,11 @@ const HEADERS = {
     'mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth',
     'monthlyIncome','monthlyExpense','savingsRate','annualPassive','fireRatio','notes'
   ],
-  Cash_Accounts: ['snapDate','alias','last4','bucket','ccy','amount','fxRate','amountHkd'],
-  Credit_Cards: ['snapDate','alias','last4','dueDate','balance'],
-  Equities: ['snapDate','broker','market','ticker','shares','avgCost','price','marketValue'],
-  Property_Valuations: ['snapDate','source1','val1','avgHkd']
+  Cash_Accounts: ['snapDate','rowId','alias','last4','bucket','ccy','amount','fxRate','amountHkd'],
+  Credit_Cards: ['snapDate','rowId','alias','last4','dueDate','balance'],
+  Equities: ['snapDate','rowId','broker','market','ticker','ccy','shares','avgCost','price','fxRate','marketValueHkd'],
+  Property_Valuations: ['snapDate','source1','val1','avgHkd'],
+  _Quotes: ['symbol','targetDate','price','fxToHkd','updatedAt']
 };
 
 function doGet(e) {
@@ -17,6 +18,9 @@ function doGet(e) {
   const action = p.action || 'bootstrap';
   if (action === 'fxRate') {
     return jsonOut(getFxToHkd(String(p.ccy || 'USD').toUpperCase(), String(p.date || '')));
+  }
+  if (action === 'stockPrice') {
+    return jsonOut(getStockQuoteViaGoogleFinance(String(p.market || 'HK').toUpperCase(), String(p.ticker || ''), String(p.date || '')));
   }
   if (action === 'bootstrap') {
     return jsonOut({
@@ -46,19 +50,21 @@ function doPost(e) {
         const ccy = String(x.ccy || 'HKD').toUpperCase();
         const rate = ccy === 'HKD' ? 1 : Number(x.fxRate || 1);
         const amt = Number(x.amount || 0);
-        return [d, x.alias || '', String(x.last4 || '').replace(/\D/g, '').slice(-4), x.bucket || 'HKD_SAV', ccy, amt, rate, amt * rate];
+        return [d, x.rowId || '', x.alias || '', String(x.last4 || '').replace(/\D/g, '').slice(-4), x.bucket || 'HKD_SAV', ccy, amt, rate, amt * rate];
       });
       replaceByDate('Cash_Accounts', HEADERS.Cash_Accounts, d, depRows);
 
       const cardRows = (body.cards || []).map(x => [
-        d, x.alias || '', String(x.last4 || '').replace(/\D/g, '').slice(-4), x.dueDate || '', Number(x.balance || 0)
+        d, x.rowId || '', x.alias || '', String(x.last4 || '').replace(/\D/g, '').slice(-4), x.dueDate || '', Number(x.balance || 0)
       ]);
       replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, cardRows);
 
       const eqRows = (body.equities || []).map(x => {
-        const sh = Number(x.shares || 0);
-        const pr = Number(x.price || 0);
-        return [d, x.broker || '', x.market || 'HK', x.ticker || '', sh, Number(x.avgCost || 0), pr, sh * pr];
+        const isUs = String(x.market || 'HK').toUpperCase() === 'US';
+        const ccy = isUs ? 'USD' : 'HKD';
+        const fx = isUs ? Number(x.fxRate || 7.78) : 1;
+        const sh = Number(x.shares || 0), pr = Number(x.price || 0);
+        return [d, x.rowId || '', x.broker || '', isUs ? 'US' : 'HK', x.ticker || '', ccy, sh, Number(x.avgCost || 0), pr, fx, sh * pr * fx];
       });
       replaceByDate('Equities', HEADERS.Equities, d, eqRows);
 
@@ -76,6 +82,23 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function getStockQuoteViaGoogleFinance(market, ticker, dateStr) {
+  const cleanTicker = ticker.trim().toUpperCase().replace(/\.HK$/i, '');
+  const symbol = market === 'HK' ? `HKG:${cleanTicker.padStart(4, '0')}` : cleanTicker;
+  const qSh = ensureSheet('_Quotes', HEADERS._Quotes);
+  const priceFormula = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? `=IFERROR(INDEX(GOOGLEFINANCE("${symbol}","close",DATE(${dateStr.slice(0,4)},${Number(dateStr.slice(5,7))},${Number(dateStr.slice(8,10))})),2,2), GOOGLEFINANCE("${symbol}","price"))`
+    : `=GOOGLEFINANCE("${symbol}","price")`;
+  const fxFormula = market === 'US' ? `=GOOGLEFINANCE("CURRENCY:USDHKD")` : `=1`;
+
+  qSh.getRange('A2:E2').setValues([[symbol, dateStr || 'latest', priceFormula, fxFormula, new Date().toISOString()]]);
+  SpreadsheetApp.flush();
+  Utilities.sleep(1200);
+  const price = Number(qSh.getRange('C2').getValue());
+  const fxToHkd = Number(qSh.getRange('D2').getValue()) || 1;
+  return { market, ticker: cleanTicker, symbol, price: Number.isFinite(price) ? price : null, fxToHkd };
 }
 
 function getFxToHkd(ccy, dateStr) {
