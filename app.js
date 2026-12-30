@@ -322,3 +322,89 @@ loadLocal();
 renderAccountRows();
 $('snapDate').value = new Date().toISOString().slice(0, 10);
 renderAll();
+async function fetchFxForDeposits() {
+  if (!state.apiUrl) return alert('請先填入 Google Apps Script Web App URL');
+  const snapDate = $('snapDate').value;
+  const uniqueCcys = [...new Set(
+    state.deposits.map(d => (d.ccy || 'HKD').toUpperCase()).filter(c => c !== 'HKD')
+  )];
+  if (!uniqueCcys.length) return alert('目前沒有需要換算的外幣戶口');
+
+  const rateMap = { HKD: 1 };
+  for (const ccy of uniqueCcys) {
+    const url = `${state.apiUrl}?action=fxRate&ccy=${encodeURIComponent(ccy)}&date=${encodeURIComponent(snapDate)}`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if (data && typeof data.rate === 'number') {
+      rateMap[ccy] = data.rate;
+    }
+  }
+
+  state.deposits = state.deposits.map(d => {
+    const ccy = (d.ccy || 'HKD').toUpperCase();
+    return rateMap[ccy] ? { ...d, ccy, fxRate: rateMap[ccy] } : d;
+  });
+  renderAccountRows();
+  $('parseStatus').textContent = `已更新匯率（截數日 ${snapDate}）：` +
+    Object.entries(rateMap).map(([k, v]) => `${k}=${v}`).join('、');
+}
+
+async function pullFromSheet() {
+  if (!state.apiUrl) return alert('請先輸入 Google Apps Script Web App URL');
+  const res = await fetch(`${state.apiUrl}?action=bootstrap`);
+  const data = await res.json();
+  if (!Array.isArray(data.snapshots)) return;
+
+  const depByDate = {};
+  (data.deposits || []).forEach(r => {
+    const key = String(r.snapDate);
+    depByDate[key] = depByDate[key] || [];
+    depByDate[key].push({
+      alias: r.alias || '',
+      last4: last4Only(r.last4),
+      bucket: r.bucket || 'HKD_SAV',
+      ccy: r.ccy || 'HKD',
+      amount: Number(r.amount || 0),
+      fxRate: Number(r.fxRate || 1)
+    });
+  });
+
+  const cardByDate = {};
+  (data.cards || []).forEach(r => {
+    const key = String(r.snapDate);
+    cardByDate[key] = cardByDate[key] || [];
+    cardByDate[key].push({
+      alias: r.alias || '',
+      last4: last4Only(r.last4),
+      dueDate: r.dueDate || '',
+      balance: Number(r.balance || 0)
+    });
+  });
+
+  state.snapshots = data.snapshots.map(s => computeSnapshot({
+    ...s,
+    snapDate: String(s.snapDate),
+    deposits: depByDate[String(s.snapDate)] || [],
+    cards: cardByDate[String(s.snapDate)] || []
+  })).sort((a, b) => a.snapDate.localeCompare(b.snapDate));
+
+  saveLocal();
+  renderAll();
+}
+
+async function syncFullSnapshotToSheet(snap) {
+  if (!state.apiUrl) return;
+  await fetch(state.apiUrl, {
+    method: 'POST',
+    mode: 'no-cors',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'syncFullSnapshot',
+      snapshot: snap,
+      deposits: snap.deposits,
+      cards: snap.cards
+    })
+  });
+}
+
+$('fetchFxBtn').addEventListener('click', fetchFxForDeposits);
