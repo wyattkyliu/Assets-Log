@@ -1,13 +1,14 @@
 const SS = SpreadsheetApp.getActiveSpreadsheet();
 
 const HEADERS = {
-  Snapshots: ['snapDate','cashTotal','equitiesVal','bondsVal','propertyVal','propertyEquity','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','monthlyIncome','monthlyExpense','savingsRate','annualPassive','fireRatio','notes'],
+  Snapshots: ['snapDate','cashTotal','equitiesHkVal','equitiesUsVal','equitiesVal','bondsVal','propertyVal','propertyEquity','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','notes'],
   Cash_Accounts: ['snapDate','rowId','alias','last4','bucket','ccy','opening','closing','fxRate','amountHkd'],
   Credit_Cards: ['snapDate','rowId','alias','last4','dueDate','balance'],
   Broker_Cash: ['snapDate','rowId','broker','hkd','usd','usdFx'],
   Equities: ['snapDate','rowId','broker','market','ticker','name','shares','avgCost','price','prevClose','fxRate','marketValueHkd'],
   Trades: ['snapDate','rowId','date','broker','market','ticker','side','qty','price','fee'],
   Dividends: ['snapDate','rowId','date','broker','ticker','ccy','gross','fee'],
+  Property_Valuations: ['snapDate','source1','val1','avgHkd'],
   _Quotes: ['symbol','targetDate','name','price','prevClose','fxToHkd','updatedAt']
 };
 
@@ -57,8 +58,18 @@ function doPost(e) {
       }));
       replaceByDate('Trades', HEADERS.Trades, d, (body.trades || []).map(x => [d, x.rowId || '', x.date || d, x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim(), x.side || 'BUY', Number(x.qty || 0), Number(x.price || 0), Number(x.fee || 0)]));
       replaceByDate('Dividends', HEADERS.Dividends, d, (body.dividends || []).map(x => [d, x.rowId || '', x.date || d, x.broker || '', '@' + String(x.ticker || '').trim(), x.ccy || 'HKD', Number(x.gross || 0), Number(x.fee || 0)]));
+      replaceByDate('Property_Valuations', HEADERS.Property_Valuations, d, [[d, 'MANUAL', Number(snap.propertyVal || 0), Number(snap.propertyVal || 0)]]);
       return jsonOut({ ok: true, snapDate: d });
     }
+
+    if (body.action === 'deleteSnapshot') {
+      const d = String(body.snapDate || '');
+      if (!d) return jsonOut({ error: 'Missing snapDate' });
+      ['Snapshots', 'Cash_Accounts', 'Credit_Cards', 'Broker_Cash', 'Equities', 'Trades', 'Dividends', 'Property_Valuations']
+        .forEach(name => replaceByDate(name, HEADERS[name], d, []));
+      return jsonOut({ ok: true, deleted: d });
+    }
+
     return jsonOut({ error: 'Unsupported action' });
   } finally {
     lock.releaseLock();
