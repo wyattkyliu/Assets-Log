@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'hk_wealth_snapshots_v3';
+const STORAGE_KEY = 'hk_wealth_snapshots_v4';
 const API_URL_KEY = 'hk_wealth_api_url_v1';
 const COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d'];
 
@@ -8,22 +8,22 @@ const state = {
   cards: [],
   equities: [],
   apiUrl: localStorage.getItem(API_URL_KEY) || '',
-  calcTargetEl: null
+  calcCallback: null,
+  syncTimer: null
 };
 
 const $ = id => document.getElementById(id);
+const uid = () => 'r_' + Math.random().toString(36).slice(2, 9);
 const fmt = n => 'HK$' + Number(n || 0).toLocaleString('en-HK', { maximumFractionDigits: 0 });
 const last4Only = v => String(v || '').replace(/\D/g, '').slice(-4);
 const setStatus = msg => { $('statusBar').textContent = msg; };
-
-function calcEquitiesTotal(equities = []) {
-  return equities.reduce((sum, e) => sum + Number(e.shares || 0) * Number(e.price || 0), 0);
-}
+const setSyncBadge = msg => { $('syncBadge').textContent = msg; };
 
 function calcDepositsByBucket(deposits = []) {
   const b = { hkdSav: 0, hkdTd: 0, fxSav: 0, fxTd: 0 };
   deposits.forEach(d => {
-    const rate = String(d.ccy || 'HKD').toUpperCase() === 'HKD' ? 1 : Number(d.fxRate || 1);
+    const ccy = String(d.ccy || 'HKD').toUpperCase();
+    const rate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
     const hkd = Number(d.amount || 0) * rate;
     if (d.bucket === 'HKD_TD') b.hkdTd += hkd;
     else if (d.bucket === 'FX_SAV') b.fxSav += hkd;
@@ -33,14 +33,22 @@ function calcDepositsByBucket(deposits = []) {
   return b;
 }
 
+function calcEquitiesTotalHkd(equities = []) {
+  return equities.reduce((sum, e) => {
+    const isUs = String(e.market || 'HK').toUpperCase() === 'US';
+    const rate = isUs ? Number(e.fxRate || 7.78) : 1;
+    return sum + Number(e.shares || 0) * Number(e.price || 0) * rate;
+  }, 0);
+}
+
 function computeSnapshot(raw) {
-  const deposits = Array.isArray(raw.deposits) ? raw.deposits : [];
-  const cards = Array.isArray(raw.cards) ? raw.cards : [];
-  const equities = Array.isArray(raw.equities) ? raw.equities : [];
+  const deposits = Array.isArray(raw.deposits) ? raw.deposits.map(d => ({ ...d, rowId: d.rowId || uid() })) : [];
+  const cards = Array.isArray(raw.cards) ? raw.cards.map(c => ({ ...c, rowId: c.rowId || uid() })) : [];
+  const equities = Array.isArray(raw.equities) ? raw.equities.map(e => ({ ...e, rowId: e.rowId || uid() })) : [];
 
   const buckets = calcDepositsByBucket(deposits);
   const cashTotal = buckets.hkdSav + buckets.hkdTd + buckets.fxSav + buckets.fxTd;
-  const equitiesVal = calcEquitiesTotal(equities);
+  const equitiesVal = calcEquitiesTotalHkd(equities);
   const bondsVal = Number(raw.bondsVal || 0);
   const propertyVal = Number(raw.propertyVal || 0);
   const mortgageDebt = Number(raw.mortgageDebt || 0);
@@ -67,229 +75,106 @@ function computeSnapshot(raw) {
 }
 
 function renderRows() {
-  $('depositRowsBody').innerHTML = state.deposits.map((d, i) => `
-    <tr>
-      <td><input type="text" value="${d.alias || ''}" data-d="${i}" data-f="alias" /></td>
-      <td><input type="text" inputmode="numeric" maxlength="4" style="width:72px" value="${last4Only(d.last4)}" data-d="${i}" data-f="last4" /></td>
-      <td>
-        <select data-d="${i}" data-f="bucket">
-          <option value="HKD_SAV" ${d.bucket==='HKD_SAV'?'selected':''}>港元活期</option>
-          <option value="HKD_TD" ${d.bucket==='HKD_TD'?'selected':''}>港元定期</option>
-          <option value="FX_SAV" ${d.bucket==='FX_SAV'?'selected':''}>外幣活期</option>
-          <option value="FX_TD" ${d.bucket==='FX_TD'?'selected':''}>外幣定期</option>
-        </select>
-      </td>
-      <td><input type="text" style="width:68px" value="${d.ccy || 'HKD'}" data-d="${i}" data-f="ccy" /></td>
-      <td>
-        <span class="num-wrap">
-          <input type="number" step="0.01" inputmode="decimal" style="width:110px" value="${d.amount || 0}" data-d="${i}" data-f="amount" />
-          <button type="button" class="secondary calc-btn" data-row-calc="d:${i}:amount">🧮</button>
-        </span>
-      </td>
-      <td><input type="number" step="0.0001" inputmode="decimal" style="width:90px" value="${d.fxRate || 1}" data-d="${i}" data-f="fxRate" /></td>
-      <td><button type="button" class="secondary" data-del="d:${i}">移除</button></td>
-    </tr>
-  `).join('');
-
-  $('cardRowsBody').innerHTML = state.cards.map((c, i) => `
-    <tr>
-      <td><input type="text" value="${c.alias || ''}" data-c="${i}" data-f="alias" /></td>
-      <td><input type="text" inputmode="numeric" maxlength="4" style="width:72px" value="${last4Only(c.last4)}" data-c="${i}" data-f="last4" /></td>
-      <td><input type="date" value="${c.dueDate || ''}" data-c="${i}" data-f="dueDate" /></td>
-      <td>
-        <span class="num-wrap">
-          <input type="number" step="0.01" inputmode="decimal" style="width:120px" value="${c.balance || 0}" data-c="${i}" data-f="balance" />
-          <button type="button" class="secondary calc-btn" data-row-calc="c:${i}:balance">🧮</button>
-        </span>
-      </td>
-      <td><button type="button" class="secondary" data-del="c:${i}">移除</button></td>
-    </tr>
-  `).join('');
-
-  $('equityRowsBody').innerHTML = state.equities.map((e, i) => {
-    const mv = Number(e.shares || 0) * Number(e.price || 0);
+  $('depositRowsBody').innerHTML = state.deposits.map(d => {
+    const ccy = String(d.ccy || 'HKD').toUpperCase();
+    const rate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
+    const hkdVal = Number(d.amount || 0) * rate;
     return `
-      <tr>
-        <td><input type="text" style="width:90px" value="${e.broker || ''}" data-e="${i}" data-f="broker" /></td>
+      <tr data-row-id="${d.rowId}">
+        <td><input type="text" value="${d.alias || ''}" data-kind="d" data-id="${d.rowId}" data-f="alias" /></td>
+        <td><input type="text" inputmode="numeric" maxlength="4" style="width:70px" value="${last4Only(d.last4)}" data-kind="d" data-id="${d.rowId}" data-f="last4" /></td>
         <td>
-          <select data-e="${i}" data-f="market">
-            <option value="HK" ${e.market==='HK'?'selected':''}>HK</option>
-            <option value="US" ${e.market==='US'?'selected':''}>US</option>
+          <select data-kind="d" data-id="${d.rowId}" data-f="bucket">
+            <option value="HKD_SAV" ${d.bucket==='HKD_SAV'?'selected':''}>港元活期</option>
+            <option value="HKD_TD" ${d.bucket==='HKD_TD'?'selected':''}>港元定期</option>
+            <option value="FX_SAV" ${d.bucket==='FX_SAV'?'selected':''}>外幣活期</option>
+            <option value="FX_TD" ${d.bucket==='FX_TD'?'selected':''}>外幣定期</option>
           </select>
         </td>
-        <td><input type="text" style="width:82px" value="${e.ticker || ''}" data-e="${i}" data-f="ticker" /></td>
-        <td><input type="number" step="0.0001" inputmode="decimal" style="width:96px" value="${e.shares || 0}" data-e="${i}" data-f="shares" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${e.avgCost || 0}" data-e="${i}" data-f="avgCost" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${e.price || 0}" data-e="${i}" data-f="price" /></td>
-        <td><strong>${fmt(mv)}</strong></td>
-        <td><button type="button" class="secondary" data-del="e:${i}">移除</button></td>
+        <td><input type="text" style="width:64px" value="${ccy}" data-kind="d" data-id="${d.rowId}" data-f="ccy" /></td>
+        <td><input type="text" readonly data-calc-input data-label="${d.alias || ccy} 結餘" style="width:110px" value="${d.amount || 0}" data-kind="d" data-id="${d.rowId}" data-f="amount" /></td>
+        <td><input type="text" readonly data-calc-input data-label="${ccy}/HKD 匯率" style="width:88px" value="${rate}" data-kind="d" data-id="${d.rowId}" data-f="fxRate" /></td>
+        <td>${fmt(hkdVal)}</td>
+        <td><button type="button" class="secondary" data-del="d:${d.rowId}">移除</button></td>
+      </tr>
+    `;
+  }).join('');
+
+  $('cardRowsBody').innerHTML = state.cards.map(c => `
+    <tr data-row-id="${c.rowId}">
+      <td><input type="text" value="${c.alias || ''}" data-kind="c" data-id="${c.rowId}" data-f="alias" /></td>
+      <td><input type="text" inputmode="numeric" maxlength="4" style="width:70px" value="${last4Only(c.last4)}" data-kind="c" data-id="${c.rowId}" data-f="last4" /></td>
+      <td><input type="date" value="${c.dueDate || ''}" data-kind="c" data-id="${c.rowId}" data-f="dueDate" /></td>
+      <td><input type="text" readonly data-calc-input data-label="${c.alias || '信用卡'} 總結欠" style="width:120px" value="${c.balance || 0}" data-kind="c" data-id="${c.rowId}" data-f="balance" /></td>
+      <td><button type="button" class="secondary" data-del="c:${c.rowId}">移除</button></td>
+    </tr>
+  `).join('');
+
+  $('equityRowsBody').innerHTML = state.equities.map(e => {
+    const isUs = String(e.market || 'HK').toUpperCase() === 'US';
+    const ccy = isUs ? 'USD' : 'HKD';
+    const fx = isUs ? Number(e.fxRate || 7.78) : 1;
+    const mvHkd = Number(e.shares || 0) * Number(e.price || 0) * fx;
+    return `
+      <tr data-row-id="${e.rowId}">
+        <td><input type="text" style="width:84px" value="${e.broker || ''}" data-kind="e" data-id="${e.rowId}" data-f="broker" /></td>
+        <td>
+          <select data-kind="e" data-id="${e.rowId}" data-f="market">
+            <option value="HK" ${!isUs?'selected':''}>HK</option>
+            <option value="US" ${isUs?'selected':''}>US</option>
+          </select>
+        </td>
+        <td><input type="text" style="width:80px" value="${e.ticker || ''}" data-kind="e" data-id="${e.rowId}" data-f="ticker" /></td>
+        <td>${ccy}</td>
+        <td><input type="text" readonly data-calc-input data-label="${e.ticker || '股票'} 數量" style="width:88px" value="${e.shares || 0}" data-kind="e" data-id="${e.rowId}" data-f="shares" /></td>
+        <td><input type="text" readonly data-calc-input data-label="${e.ticker || '股票'} 成本(${ccy})" style="width:88px" value="${e.avgCost || 0}" data-kind="e" data-id="${e.rowId}" data-f="avgCost" /></td>
+        <td><input type="text" readonly data-calc-input data-label="${e.ticker || '股票'} 收市價(${ccy})" style="width:88px" value="${e.price || 0}" data-kind="e" data-id="${e.rowId}" data-f="price" /></td>
+        <td>${fx.toFixed(4)}</td>
+        <td><strong>${fmt(mvHkd)}</strong></td>
+        <td><button type="button" class="secondary" data-del="e:${e.rowId}">移除</button></td>
       </tr>
     `;
   }).join('');
 }
 
-function resetAllFields() {
-  ['propertyVal', 'bondsVal', 'mortgageDebt', 'monthlyIncome', 'monthlyExpense', 'annualPassive']
-    .forEach(id => { $(id).value = 0; });
-  $('snapNotes').value = '';
-  state.deposits = [];
-  state.cards = [];
-  state.equities = [];
-  renderRows();
-  setStatus('已將目前表單欄位歸零。');
-}
-
-function extractAmountAfter(text, keywords) {
-  for (const kw of keywords) {
-    const re = new RegExp(`${kw}[^\\d\\n-]{0,35}(-?[0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)`, 'i');
-    const m = text.match(re);
-    if (m) return Number(m[1].replace(/,/g, ''));
-  }
-  return null;
-}
-
-function extractDueDate(text) {
-  const cleaned = text.replace(/(?:statement\s*date|結單日)[^\n]*/gi, '');
-  const patterns = [
-    /(?:payment\s*due\s*date|due\s*date|到期繳款日|到期還款日|最後繳款日)[^\d\n]{0,25}(\d{4}[-/]\d{1,2}[-/]\d{1,2})/i,
-    /(?:payment\s*due\s*date|due\s*date|到期繳款日|到期還款日|最後繳款日)[^\d\n]{0,25}(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})/i,
-    /(?:payment\s*due\s*date|due\s*date|到期繳款日|到期還款日|最後繳款日)[^A-Za-z0-9\n]{0,25}(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{2,4})/i
-  ];
-  for (const re of patterns) {
-    const m = cleaned.match(re);
-    if (m) return m[1];
-  }
-  return '';
-}
-
-function mergeDeposit(entry) {
-  const idx = state.deposits.findIndex(d =>
-    (entry.last4 && last4Only(d.last4) === entry.last4 && d.bucket === entry.bucket && d.ccy === entry.ccy) ||
-    (entry.alias && d.alias === entry.alias && d.ccy === entry.ccy)
-  );
-  if (idx >= 0) state.deposits[idx] = { ...state.deposits[idx], ...entry };
-  else state.deposits.push(entry);
-}
-
-function mergeCard(entry) {
-  const idx = state.cards.findIndex(c =>
-    (entry.last4 && last4Only(c.last4) === entry.last4) ||
-    (entry.alias && entry.alias !== '匯入信用卡' && c.alias === entry.alias)
-  );
-  if (idx >= 0) {
-    state.cards[idx] = {
-      ...state.cards[idx],
-      balance: entry.balance ?? state.cards[idx].balance,
-      dueDate: entry.dueDate || state.cards[idx].dueDate
-    };
-  } else {
-    state.cards.push(entry);
-  }
-}
-
-function mergeEquity(entry) {
-  const idx = state.equities.findIndex(e =>
-    String(e.ticker || '').toUpperCase() === String(entry.ticker || '').toUpperCase() &&
-    e.market === entry.market
-  );
-  if (idx >= 0) state.equities[idx] = { ...state.equities[idx], ...entry };
-  else state.equities.push(entry);
-}
-
-function parseStatement(text) {
-  const noOpening = text.replace(/(?:opening\s*balance|previous\s*balance|期初結欠|上期結欠)[^\n]*/gi, '');
-  const last4Match = text.match(/(?:card\s*no|account\s*no|尾數|後四位|ending)[^\d\n]{0,20}(\d{4})\b/i)
-    || text.match(/\b(\d{4})\s*$/m);
-  const last4 = last4Match ? last4Only(last4Match[1]) : '';
-
-  const cardBal = extractAmountAfter(noOpening, [
-    'new\\s*balance', 'statement\\s*balance', 'closing\\s*balance',
-    'total\\s*(?:amount\\s*)?due', '總結欠', '本期結欠', '結欠總額', '應繳總額'
-  ]);
-  const dueDate = extractDueDate(text);
-
-  const hkdBal = extractAmountAfter(noOpening, ['available\\s*balance', 'account\\s*balance', '結餘', '戶口結餘']);
-  const fxMatch = noOpening.match(/\b(USD|EUR|GBP|JPY|CNY|AUD|CAD|SGD)\s*[:=]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)/i);
-
-  let updated = [];
-  if (cardBal !== null || dueDate) {
-    mergeCard({ alias: '信用卡', last4, dueDate, balance: cardBal ?? 0 });
-    updated.push(`卡數=${fmt(cardBal ?? 0)}、到期日=${dueDate || '未偵測'}`);
-  }
-  if (hkdBal !== null && !cardBal) {
-    mergeDeposit({ alias: '存款戶口', last4, bucket: 'HKD_SAV', ccy: 'HKD', amount: hkdBal, fxRate: 1 });
-    updated.push(`存款=${fmt(hkdBal)}`);
-  }
-  if (fxMatch) {
-    const ccy = fxMatch[1].toUpperCase();
-    const amt = Number(fxMatch[2].replace(/,/g, ''));
-    mergeDeposit({ alias: `${ccy}戶口`, last4, bucket: 'FX_SAV', ccy, amount: amt, fxRate: state.deposits.find(d => d.ccy === ccy)?.fxRate || 1 });
-    updated.push(`外幣 ${ccy}=${amt}`);
-  }
-
-  const eqMatches = [...text.matchAll(/\b(0?\d{4,5}\.HK|[A-Z]{1,5})\s+(?:SHARES|股)?\s*([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)/gi)];
-  eqMatches.forEach(m => {
-    const ticker = m[1].toUpperCase();
-    const market = ticker.endsWith('.HK') || /^\d{4,5}$/.test(ticker) ? 'HK' : 'US';
-    mergeEquity({ broker: '月結單', market, ticker, shares: Number(m[2]), avgCost: 0, price: Number(m[3]) });
+function collectCurrentSnapshot() {
+  return computeSnapshot({
+    snapDate: $('snapDate').value || new Date().toISOString().slice(0, 10),
+    deposits: state.deposits,
+    cards: state.cards,
+    equities: state.equities.map(e => ({
+      ...e,
+      ccy: String(e.market || 'HK').toUpperCase() === 'US' ? 'USD' : 'HKD',
+      fxRate: String(e.market || 'HK').toUpperCase() === 'US' ? Number(e.fxRate || 7.78) : 1
+    })),
+    propertyVal: Number($('propertyVal').value || 0),
+    bondsVal: Number($('bondsVal').value || 0),
+    mortgageDebt: Number($('mortgageDebt').value || 0),
+    monthlyIncome: Number($('monthlyIncome').value || 0),
+    monthlyExpense: Number($('monthlyExpense').value || 0),
+    annualPassive: Number($('annualPassive').value || 0),
+    notes: $('snapNotes').value.trim()
   });
-  if (eqMatches.length) updated.push(`股票=${eqMatches.length}項`);
-
-  renderRows();
-  setStatus(updated.length ? `已主動合併：${updated.join('；')}` : '未能辨識目標欄位，請核對文字或手動輸入。');
 }
 
-function evalSimpleMath(expr) {
-  const clean = String(expr || '').replace(/\s+/g, '');
-  if (!/^[0-9+\-*/().]+$/.test(clean)) return null;
-  const fn = new Function(`"use strict"; return (${clean});`);
-  const val = fn();
-  return typeof val === 'number' && Number.isFinite(val) ? Number(val.toFixed(4)) : null;
-}
+function commitSnapshotLocalAndSync(immediate = false) {
+  const snap = collectCurrentSnapshot();
+  const idx = state.snapshots.findIndex(x => String(x.snapDate) === String(snap.snapDate));
+  if (idx >= 0) state.snapshots[idx] = snap; else state.snapshots.push(snap);
+  state.snapshots.sort((a, b) => String(a.snapDate).localeCompare(String(b.snapDate)));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.snapshots));
+  renderAll();
 
-function openCalc(inputEl) {
-  state.calcTargetEl = inputEl;
-  $('calcExpr').value = inputEl.value || '0';
-  $('calcModal').classList.add('open');
-  $('calcExpr').focus();
-}
-
-function initCalc() {
-  const keys = ['7','8','9','/','4','5','6','*','1','2','3','-','0','.','C','+','⌫','='];
-  $('calcKeys').innerHTML = keys.map(k => `<button type="button" class="${'/*-+='.includes(k)?'':'secondary'}" data-k="${k}">${k}</button>`).join('');
-  $('calcKeys').addEventListener('click', e => {
-    const k = e.target.dataset.k;
-    if (!k) return;
-    const el = $('calcExpr');
-    if (k === 'C') { el.value = '0'; return; }
-    if (k === '⌫') { el.value = el.value.slice(0, -1) || '0'; return; }
-    if (k === '=') {
-      const res = evalSimpleMath(el.value);
-      if (res !== null && state.calcTargetEl) {
-        state.calcTargetEl.value = res;
-        state.calcTargetEl.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      $('calcModal').classList.remove('open');
-      return;
-    }
-    el.value = el.value === '0' ? k : el.value + k;
-  });
-  $('calcCloseBtn').addEventListener('click', () => $('calcModal').classList.remove('open'));
-}
-
-function saveLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state.snapshots)); }
-function loadLocal() {
-  try {
-    state.snapshots = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-      .map(computeSnapshot).sort((a, b) => String(a.snapDate).localeCompare(String(b.snapDate)));
-  } catch { state.snapshots = []; }
+  if (!state.apiUrl) {
+    setSyncBadge('已存本機');
+    return;
+  }
+  clearTimeout(state.syncTimer);
+  setSyncBadge('同步中...');
+  state.syncTimer = setTimeout(() => syncAllToSheet(snap), immediate ? 0 : 600);
 }
 
 async function syncAllToSheet(snap) {
-  if (!state.apiUrl) {
-    setStatus('未填寫 Web App URL，已儲存於本機。');
-    return;
-  }
   try {
     const res = await fetch(state.apiUrl, {
       method: 'POST',
@@ -302,16 +187,19 @@ async function syncAllToSheet(snap) {
         equities: snap.equities
       })
     });
-    const txt = await res.text();
-    setStatus(`後台同步完成 (HTTP ${res.status})：${txt.slice(0, 140)}`);
+    const text = await res.text();
+    setSyncBadge('已同步雲端');
+    setStatus(`即時同步完成 (HTTP ${res.status})：${text.slice(0, 120)}`);
   } catch (err) {
-    setStatus(`後台同步失敗：${err.message}`);
+    setSyncBadge('同步失敗');
+    setStatus(`同步失敗：${err.message}`);
   }
 }
 
 async function pullFromSheet() {
   if (!state.apiUrl) return alert('請先填寫 Google Apps Script Web App URL');
   try {
+    setSyncBadge('讀取中...');
     const res = await fetch(`${state.apiUrl}?action=bootstrap`);
     const data = await res.json();
     const depMap = {}, cardMap = {}, eqMap = {};
@@ -325,27 +213,184 @@ async function pullFromSheet() {
       cards: cardMap[s.snapDate] || [],
       equities: eqMap[s.snapDate] || []
     })).sort((a, b) => String(a.snapDate).localeCompare(String(b.snapDate)));
-    saveLocal();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.snapshots));
     renderAll();
+    setSyncBadge('已同步雲端');
     setStatus(`已從後台讀取 ${state.snapshots.length} 筆快照。`);
   } catch (err) {
+    setSyncBadge('讀取失敗');
     setStatus(`讀取失敗：${err.message}`);
   }
 }
 
-async function fetchFx() {
-  if (!state.apiUrl) return alert('請先填寫 Web App URL');
+async function fetchFxRates() {
+  if (!state.apiUrl) return alert('請先填寫 Google Apps Script Web App URL');
   const dateStr = $('snapDate').value;
-  const ccys = [...new Set(state.deposits.map(d => String(d.ccy || 'HKD').toUpperCase()).filter(c => c !== 'HKD'))];
-  for (const ccy of ccys) {
+  const targets = new Set();
+  state.deposits.forEach(d => {
+    const ccy = String(d.ccy || 'HKD').toUpperCase();
+    if (ccy && ccy !== 'HKD') targets.add(ccy);
+  });
+  if (state.equities.some(e => String(e.market).toUpperCase() === 'US')) targets.add('USD');
+  if (!targets.size) return setStatus('目前沒有需要換算的外幣或美股。');
+
+  const rates = {};
+  for (const ccy of targets) {
     const res = await fetch(`${state.apiUrl}?action=fxRate&ccy=${encodeURIComponent(ccy)}&date=${encodeURIComponent(dateStr)}`);
     const data = await res.json();
-    if (typeof data.rate === 'number') {
-      state.deposits.forEach(d => { if (String(d.ccy).toUpperCase() === ccy) d.fxRate = data.rate; });
-    }
+    if (typeof data.rate === 'number') rates[ccy] = data.rate;
+  }
+
+  state.deposits = state.deposits.map(d => {
+    const ccy = String(d.ccy || 'HKD').toUpperCase();
+    return (ccy !== 'HKD' && rates[ccy]) ? { ...d, ccy, fxRate: rates[ccy] } : d;
+  });
+  state.equities = state.equities.map(e =>
+    (String(e.market).toUpperCase() === 'US' && rates.USD) ? { ...e, fxRate: rates.USD } : e
+  );
+  renderRows();
+  commitSnapshotLocalAndSync(true);
+  setStatus(`已更新 ${dateStr} 匯率：` + Object.entries(rates).map(([k, v]) => `${k}=${v}`).join('、'));
+}
+
+async function fetchEquityPrices() {
+  if (!state.apiUrl) return alert('請先填寫 Google Apps Script Web App URL');
+  const dateStr = $('snapDate').value;
+  if (!state.equities.length) return setStatus('請先新增股票持倉。');
+
+  let updatedCount = 0;
+  for (const e of state.equities) {
+    if (!e.ticker) continue;
+    const market = String(e.market || 'HK').toUpperCase();
+    const res = await fetch(`${state.apiUrl}?action=stockPrice&market=${encodeURIComponent(market)}&ticker=${encodeURIComponent(e.ticker)}&date=${encodeURIComponent(dateStr)}`);
+    const data = await res.json();
+    if (typeof data.price === 'number') { e.price = data.price; updatedCount++; }
+    if (market === 'US' && typeof data.fxToHkd === 'number') e.fxRate = data.fxToHkd;
   }
   renderRows();
-  setStatus(`已更新 ${dateStr} 外幣匯率。`);
+  commitSnapshotLocalAndSync(true);
+  setStatus(`已透過 Google Finance 更新 ${updatedCount} 項股票收市價。`);
+}
+
+function evalMath(expr) {
+  const clean = String(expr || '').replace(/\s+/g, '');
+  if (!/^[0-9+\-*/().]+$/.test(clean)) return null;
+  try {
+    const val = new Function(`"use strict"; return (${clean});`)();
+    return typeof val === 'number' && Number.isFinite(val) ? Number(val.toFixed(4)) : null;
+  } catch { return null; }
+}
+
+function openCalc(label, currentVal, onApply) {
+  state.calcCallback = onApply;
+  $('calcTitle').textContent = label || '計算輸入';
+  $('calcExpr').value = String(currentVal ?? '0');
+  $('calcPreview').textContent = '';
+  $('calcModal').classList.add('open');
+  $('calcExpr').focus();
+}
+
+function initCalc() {
+  const keys = ['7','8','9','/','4','5','6','*','1','2','3','-','0','.','C','+','⌫','(',')','='];
+  $('calcKeys').innerHTML = keys.map(k => `<button type="button" class="${'/*-+='.includes(k)?'':'secondary'}" data-k="${k}">${k}</button>`).join('');
+  $('calcExpr').addEventListener('input', () => {
+    const p = evalMath($('calcExpr').value);
+    $('calcPreview').textContent = p !== null ? `= ${p}` : '';
+  });
+  $('calcKeys').addEventListener('click', e => {
+    const k = e.target.dataset.k;
+    if (!k) return;
+    const el = $('calcExpr');
+    if (k === 'C') el.value = '0';
+    else if (k === '⌫') el.value = el.value.slice(0, -1) || '0';
+    else if (k === '=') {
+      const val = evalMath(el.value);
+      if (val !== null && state.calcCallback) state.calcCallback(val);
+      $('calcModal').classList.remove('open');
+      return;
+    } else {
+      el.value = el.value === '0' && /[0-9.]/.test(k) ? k : el.value + k;
+    }
+    const p = evalMath(el.value);
+    $('calcPreview').textContent = p !== null ? `= ${p}` : '';
+  });
+  $('calcCloseBtn').addEventListener('click', () => $('calcModal').classList.remove('open'));
+}
+
+function extractAmountAfter(text, keywords) {
+  for (const kw of keywords) {
+    const re = new RegExp(`${kw}[^\\d\\n-]{0,35}(-?[0-9]{1,3}(?:,[0-9]{3})*(?:\\.[0-9]{1,2})?)`, 'i');
+    const m = text.match(re);
+    if (m) return Number(m[1].replace(/,/g, ''));
+  }
+  return null;
+}
+
+function extractDueDate(text) {
+  const cleaned = text.replace(/(?:statement\s*date|結單日)[^\n]*/gi, '');
+  const reList = [
+    /(?:payment\s*due\s*date|due\s*date|到期繳款日|到期還款日|最後繳款日)[^\d\n]{0,25}(\d{4}[-/]\d{1,2}[-/]\d{1,2})/i,
+    /(?:payment\s*due\s*date|due\s*date|到期繳款日|到期還款日|最後繳款日)[^\d\n]{0,25}(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})/i,
+    /(?:payment\s*due\s*date|due\s*date|到期繳款日|到期還款日|最後繳款日)[^A-Za-z0-9\n]{0,25}(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{2,4})/i
+  ];
+  for (const re of reList) {
+    const m = cleaned.match(re);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function parseStatement(text) {
+  const type = $('stmtTypeSelect').value;
+  const noOpening = text.replace(/(?:opening\s*balance|previous\s*balance|期初結欠|上期結欠)[^\n]*/gi, '');
+  const tailM = text.match(/(?:card\s*no|account\s*no|尾數|後四位|ending)[^\d\n]{0,20}(\d{4})\b/i) || text.match(/\b(\d{4})\s*$/m);
+  const last4 = tailM ? last4Only(tailM[1]) : '';
+
+  if (type === 'credit_card') {
+    const bal = extractAmountAfter(noOpening, ['new\\s*balance','statement\\s*balance','closing\\s*balance','total\\s*(?:amount\\s*)?due','總結欠','本期結欠','結欠總額','應繳總額']);
+    const dueDate = extractDueDate(text);
+    const idx = state.cards.findIndex(c => last4 && last4Only(c.last4) === last4);
+    if (idx >= 0) {
+      state.cards[idx] = { ...state.cards[idx], balance: bal ?? state.cards[idx].balance, dueDate: dueDate || state.cards[idx].dueDate };
+    } else {
+      state.cards.push({ rowId: uid(), alias: '信用卡', last4, dueDate, balance: bal ?? 0 });
+    }
+    setStatus(`信用卡解析完成：總結欠=${fmt(bal ?? 0)}、到期繳款日=${dueDate || '未偵測'}、尾數=${last4 || '未偵測'}`);
+  } else if (type === 'bank_consolidated') {
+    const hkdBal = extractAmountAfter(noOpening, ['available\\s*balance','account\\s*balance','結餘','戶口結餘']);
+    const fxMatches = [...noOpening.matchAll(/\b(USD|EUR|GBP|JPY|CNY|AUD|CAD|SGD)\s*[:=]?\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)/gi)];
+    if (hkdBal !== null) {
+      const idx = state.deposits.findIndex(d => last4 && last4Only(d.last4) === last4 && d.ccy === 'HKD');
+      if (idx >= 0) state.deposits[idx].amount = hkdBal;
+      else state.deposits.push({ rowId: uid(), alias: '港元戶口', last4, bucket: 'HKD_SAV', ccy: 'HKD', amount: hkdBal, fxRate: 1 });
+    }
+    fxMatches.forEach(m => {
+      const ccy = m[1].toUpperCase(), amt = Number(m[2].replace(/,/g, ''));
+      const idx = state.deposits.findIndex(d => last4 && last4Only(d.last4) === last4 && d.ccy === ccy);
+      if (idx >= 0) state.deposits[idx].amount = amt;
+      else state.deposits.push({ rowId: uid(), alias: `${ccy}戶口`, last4, bucket: 'FX_SAV', ccy, amount: amt, fxRate: 1 });
+    });
+    setStatus(`銀行綜合月結單解析完成：港元=${fmt(hkdBal ?? 0)}、外幣項目=${fxMatches.length}筆。`);
+  } else if (type === 'stock_statement') {
+    const eqMatches = [...text.matchAll(/\b(0?\d{4,5}\.HK|[A-Z]{1,5})\s+(?:SHARES|股)?\s*([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)/gi)];
+    eqMatches.forEach(m => {
+      const ticker = m[1].toUpperCase();
+      const market = ticker.endsWith('.HK') || /^\d{4,5}$/.test(ticker) ? 'HK' : 'US';
+      const idx = state.equities.findIndex(e => String(e.ticker).toUpperCase() === ticker && e.market === market);
+      const entry = { rowId: uid(), broker: '股票結單', market, ticker, ccy: market === 'US' ? 'USD' : 'HKD', shares: Number(m[2]), avgCost: 0, price: Number(m[3]), fxRate: market === 'US' ? 7.78 : 1 };
+      if (idx >= 0) state.equities[idx] = { ...state.equities[idx], shares: entry.shares, price: entry.price };
+      else state.equities.push(entry);
+    });
+    setStatus(`股票月結單解析完成：已合併 ${eqMatches.length} 項持倉。`);
+  }
+  renderRows();
+  commitSnapshotLocalAndSync(true);
+}
+
+function seriesValue(snap, mode) {
+  if (mode === 'exclude_property') return snap.totalAssets - snap.propertyVal - snap.cardDebt;
+  if (mode === 'include_gross') return snap.totalAssets;
+  return snap.netWorth;
 }
 
 function renderKpis(latest) {
@@ -363,18 +408,20 @@ function renderKpis(latest) {
 }
 
 function renderLineChart() {
+  const mode = $('lineModeSelect').value;
   const c = $('lineChart'), ctx = c.getContext('2d');
   ctx.clearRect(0, 0, c.width, c.height);
   if (!state.snapshots.length) return;
   const pad = 42, w = c.width - pad * 2, h = c.height - pad * 2;
-  const vals = state.snapshots.map(s => s.netWorth);
+  const vals = state.snapshots.map(s => seriesValue(s, mode));
   const min = Math.min(...vals, 0), max = Math.max(...vals, 1), span = max - min || 1;
   ctx.strokeStyle = '#64748b';
   ctx.beginPath(); ctx.moveTo(pad, pad); ctx.lineTo(pad, pad + h); ctx.lineTo(pad + w, pad + h); ctx.stroke();
   ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2.5; ctx.beginPath();
   state.snapshots.forEach((s, i) => {
+    const v = seriesValue(s, mode);
     const x = pad + (state.snapshots.length === 1 ? w / 2 : (i / (state.snapshots.length - 1)) * w);
-    const y = pad + h - ((s.netWorth - min) / span) * h;
+    const y = pad + h - ((v - min) / span) * h;
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
   ctx.stroke();
@@ -385,11 +432,9 @@ function renderPieChart(latest) {
   const items = [
     ['港元活期', latest.hkdSav], ['港元定期', latest.hkdTd],
     ['外幣活期', latest.fxSav], ['外幣定期', latest.fxTd],
-    ['股票', latest.equitiesVal], ['債券', latest.bondsVal]
+    ['股票(HKD)', latest.equitiesVal], ['債券', latest.bondsVal]
   ];
-  if (mode !== 'exclude_property') {
-    items.push(['物業', mode === 'include_gross' ? latest.propertyVal : latest.propertyEquity]);
-  }
+  if (mode !== 'exclude_property') items.push(['物業', mode === 'include_gross' ? latest.propertyVal : latest.propertyEquity]);
   const active = items.filter(([, v]) => Number(v) > 0);
   const total = active.reduce((s, [, v]) => s + Number(v), 0);
   const c = $('pieChart'), ctx = c.getContext('2d');
@@ -431,9 +476,9 @@ function loadSnapshot(dateStr) {
   $('monthlyExpense').value = s.monthlyExpense || 0;
   $('annualPassive').value = s.annualPassive || 0;
   $('snapNotes').value = s.notes || '';
-  state.deposits = (s.deposits || []).map(d => ({ ...d, last4: last4Only(d.last4) }));
-  state.cards = (s.cards || []).map(c => ({ ...c, last4: last4Only(c.last4) }));
-  state.equities = [...(s.equities || [])];
+  state.deposits = (s.deposits || []).map(d => ({ ...d, rowId: d.rowId || uid(), last4: last4Only(d.last4) }));
+  state.cards = (s.cards || []).map(c => ({ ...c, rowId: c.rowId || uid(), last4: last4Only(c.last4) }));
+  state.equities = (s.equities || []).map(e => ({ ...e, rowId: e.rowId || uid() }));
   renderRows();
 }
 
@@ -442,103 +487,84 @@ function renderAll() {
   renderKpis(latest); renderLineChart(); renderPieChart(latest); renderHistory();
 }
 
-function collectCurrentSnapshot() {
-  return computeSnapshot({
-    snapDate: $('snapDate').value,
-    deposits: state.deposits,
-    cards: state.cards,
-    equities: state.equities,
-    propertyVal: Number($('propertyVal').value || 0),
-    bondsVal: Number($('bondsVal').value || 0),
-    mortgageDebt: Number($('mortgageDebt').value || 0),
-    monthlyIncome: Number($('monthlyIncome').value || 0),
-    monthlyExpense: Number($('monthlyExpense').value || 0),
-    annualPassive: Number($('annualPassive').value || 0),
-    notes: $('snapNotes').value.trim()
-  });
-}
-
 document.addEventListener('click', e => {
-  const calcTargetId = e.target.dataset.calcTarget;
-  if (calcTargetId) return openCalc($(calcTargetId));
-
-  const rowCalc = e.target.dataset.rowCalc;
-  if (rowCalc) {
-    const [kind, idxStr, field] = rowCalc.split(':');
-    const idx = Number(idxStr);
-    const arr = kind === 'd' ? state.deposits : state.cards;
-    const proxy = {
-      value: arr[idx]?.[field] ?? 0,
-      dispatchEvent: () => { arr[idx][field] = Number(proxy.value || 0); renderRows(); }
-    };
-    openCalc(proxy);
+  const t = e.target;
+  if (t.matches('input[data-calc-input]')) {
+    const label = t.dataset.label || '計算輸入';
+    openCalc(label, t.value, val => {
+      if (t.dataset.kind && t.dataset.id) {
+        const arr = t.dataset.kind === 'd' ? state.deposits : t.dataset.kind === 'c' ? state.cards : state.equities;
+        const row = arr.find(x => x.rowId === t.dataset.id);
+        if (row) row[t.dataset.f] = val;
+        renderRows();
+      } else {
+        t.value = val;
+      }
+      commitSnapshotLocalAndSync(false);
+    });
     return;
   }
 
-  const del = e.target.dataset.del;
-  if (del) {
-    const [kind, idxStr] = del.split(':');
-    const idx = Number(idxStr);
-    if (kind === 'd') state.deposits.splice(idx, 1);
-    if (kind === 'c') state.cards.splice(idx, 1);
-    if (kind === 'e') state.equities.splice(idx, 1);
+  if (t.dataset.del) {
+    const [kind, id] = t.dataset.del.split(':');
+    if (kind === 'd') state.deposits = state.deposits.filter(x => x.rowId !== id);
+    if (kind === 'c') state.cards = state.cards.filter(x => x.rowId !== id);
+    if (kind === 'e') state.equities = state.equities.filter(x => x.rowId !== id);
     renderRows();
+    commitSnapshotLocalAndSync(false);
     return;
   }
 
-  if (e.target.dataset.load) loadSnapshot(e.target.dataset.load);
+  if (t.dataset.load) loadSnapshot(t.dataset.load);
 });
 
 document.addEventListener('change', e => {
   const t = e.target;
-  if (t.dataset.d !== undefined) {
-    const i = Number(t.dataset.d), f = t.dataset.f;
-    state.deposits[i][f] = f === 'last4' ? last4Only(t.value) : (['amount','fxRate'].includes(f) ? Number(t.value || 0) : t.value);
-    if (f === 'last4') t.value = state.deposits[i][f];
-  } else if (t.dataset.c !== undefined) {
-    const i = Number(t.dataset.c), f = t.dataset.f;
-    state.cards[i][f] = f === 'last4' ? last4Only(t.value) : (f === 'balance' ? Number(t.value || 0) : t.value);
-    if (f === 'last4') t.value = state.cards[i][f];
-  } else if (t.dataset.e !== undefined) {
-    const i = Number(t.dataset.e), f = t.dataset.f;
-    state.equities[i][f] = ['shares','avgCost','price'].includes(f) ? Number(t.value || 0) : t.value;
+  if (t.dataset.kind && t.dataset.id && !t.matches('input[data-calc-input]')) {
+    const arr = t.dataset.kind === 'd' ? state.deposits : t.dataset.kind === 'c' ? state.cards : state.equities;
+    const row = arr.find(x => x.rowId === t.dataset.id);
+    if (row) {
+      row[t.dataset.f] = t.dataset.f === 'last4' ? last4Only(t.value) : t.value;
+      if (t.dataset.f === 'ccy') row.ccy = String(t.value || 'HKD').toUpperCase();
+      if (t.dataset.f === 'market') row.fxRate = t.value === 'US' ? (row.fxRate || 7.78) : 1;
+    }
     renderRows();
+    commitSnapshotLocalAndSync(false);
   }
 });
 
 $('addDepositBtn').addEventListener('click', () => {
-  state.deposits.push({ alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', amount: 0, fxRate: 1 });
+  state.deposits.push({ rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', amount: 0, fxRate: 1 });
   renderRows();
+  commitSnapshotLocalAndSync(false);
 });
 $('addCardBtn').addEventListener('click', () => {
-  state.cards.push({ alias: '', last4: '', dueDate: '', balance: 0 });
+  state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', balance: 0 });
   renderRows();
+  commitSnapshotLocalAndSync(false);
 });
 $('addEquityBtn').addEventListener('click', () => {
-  state.equities.push({ broker: '', market: 'HK', ticker: '', shares: 0, avgCost: 0, price: 0 });
+  state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', ccy: 'HKD', shares: 0, avgCost: 0, price: 0, fxRate: 1 });
   renderRows();
+  commitSnapshotLocalAndSync(false);
 });
-$('resetFormBtn').addEventListener('click', resetAllFields);
+$('resetFormBtn').addEventListener('click', () => {
+  ['propertyVal','bondsVal','mortgageDebt','monthlyIncome','monthlyExpense','annualPassive'].forEach(id => $(id).value = 0);
+  $('snapNotes').value = '';
+  state.deposits = []; state.cards = []; state.equities = [];
+  renderRows();
+  commitSnapshotLocalAndSync(false);
+});
 
-$('snapshotForm').addEventListener('submit', async e => {
+$('snapshotForm').addEventListener('submit', e => {
   e.preventDefault();
-  const snap = collectCurrentSnapshot();
-  const idx = state.snapshots.findIndex(x => String(x.snapDate) === String(snap.snapDate));
-  if (idx >= 0) state.snapshots[idx] = snap; else state.snapshots.push(snap);
-  state.snapshots.sort((a, b) => String(a.snapDate).localeCompare(String(b.snapDate)));
-  saveLocal();
-  renderAll();
-  await syncAllToSheet(snap);
+  commitSnapshotLocalAndSync(true);
 });
-
-$('syncPushBtn').addEventListener('click', () => syncAllToSheet(collectCurrentSnapshot()));
-$('syncPullBtn').addEventListener('click', pullFromSheet);
-$('fetchFxBtn').addEventListener('click', fetchFx);
 
 $('deleteSnapBtn').addEventListener('click', async () => {
   const d = $('snapDate').value;
   state.snapshots = state.snapshots.filter(x => String(x.snapDate) !== String(d));
-  saveLocal();
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.snapshots));
   renderAll();
   if (state.apiUrl) {
     await fetch(state.apiUrl, {
@@ -546,11 +572,18 @@ $('deleteSnapBtn').addEventListener('click', async () => {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action: 'deleteSnapshot', snapDate: d })
     });
+    setStatus(`已同步刪除 ${d} 快照。`);
   }
 });
 
+$('fetchFxBtn').addEventListener('click', fetchFxRates);
+$('fetchPricesBtn').addEventListener('click', fetchEquityPrices);
+$('syncPullBtn').addEventListener('click', pullFromSheet);
 $('snapshotPicker').addEventListener('change', e => e.target.value && loadSnapshot(e.target.value));
+$('lineModeSelect').addEventListener('change', renderLineChart);
 $('pieModeSelect').addEventListener('change', renderAll);
+$('snapNotes').addEventListener('change', () => commitSnapshotLocalAndSync(false));
+$('snapDate').addEventListener('change', () => commitSnapshotLocalAndSync(false));
 
 $('pdfInput').addEventListener('change', async e => {
   const file = e.target.files?.[0];
@@ -567,7 +600,6 @@ $('pdfInput').addEventListener('change', async e => {
 });
 $('parseBtn').addEventListener('click', () => parseStatement($('stmtText').value));
 $('printBtn').addEventListener('click', () => window.print());
-
 $('exportCsvBtn').addEventListener('click', () => {
   const cols = ['snapDate','cashTotal','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','savingsRate','notes'];
   const csv = [cols.join(','), ...state.snapshots.map(s => cols.map(c => JSON.stringify(s[c] ?? '')).join(','))].join('\n');
@@ -581,11 +613,15 @@ $('apiUrlInput').value = state.apiUrl;
 $('apiUrlInput').addEventListener('change', e => {
   state.apiUrl = e.target.value.trim();
   localStorage.setItem(API_URL_KEY, state.apiUrl);
+  setSyncBadge(state.apiUrl ? '已設定雲端' : '本機模式');
 });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 initCalc();
-loadLocal();
-renderRows();
+try {
+  state.snapshots = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
+    .map(computeSnapshot).sort((a, b) => String(a.snapDate).localeCompare(String(b.snapDate)));
+} catch { state.snapshots = []; }
 $('snapDate').value = new Date().toISOString().slice(0, 10);
+renderRows();
 renderAll();
