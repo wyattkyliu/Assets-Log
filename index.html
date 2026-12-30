@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>個人資產與現金流 PWA</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <h1>個人資產與現金流追蹤</h1>
+    <div class="toolbar">
+      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL（可留空用本機）" style="width:260px" />
+      <button id="syncPullBtn" class="secondary" type="button">同步讀取</button>
+      <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
+      <button id="printBtn" type="button">列印/PDF</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid" id="kpiGrid"></section>
+
+    <section class="charts-grid">
+      <div class="card">
+        <div class="card-head">
+          <h2>淨資產 vs 時間（歷史快照）</h2>
+        </div>
+        <canvas id="lineChart" width="640" height="280"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>資產類別佔比</h2>
+          <select id="pieModeSelect">
+            <option value="include_equity">含物業（已償還本金/毛值）</option>
+            <option value="include_gross">含物業（估值總額）</option>
+            <option value="exclude_property">不含物業（現金＋投資）</option>
+          </select>
+        </div>
+        <canvas id="pieChart" width="420" height="280"></canvas>
+        <div class="legend" id="pieLegend"></div>
+      </div>
+    </section>
+
+    <section class="card no-print">
+      <div class="card-head">
+        <h2>新增 / 編輯截數快照</h2>
+        <select id="snapshotPicker"></select>
+      </div>
+      <form id="snapshotForm" class="form-grid">
+        <label>截數日 <input type="date" id="snapDate" required /></label>
+        <label>港元活期 (HK$) <input type="number" step="0.01" id="hkdSav" value="0" /></label>
+        <label>港元定期 (HK$) <input type="number" step="0.01" id="hkdTd" value="0" /></label>
+        <label>外幣活期折算 (HK$) <input type="number" step="0.01" id="fxSav" value="0" /></label>
+        <label>外幣定期折算 (HK$) <input type="number" step="0.01" id="fxTd" value="0" /></label>
+        <label>股票市值 (港/美股) <input type="number" step="0.01" id="equitiesVal" value="0" /></label>
+        <label>債券資產 (銀債/綠債) <input type="number" step="0.01" id="bondsVal" value="0" /></label>
+        <label>銀行估值 1 <input type="number" step="0.01" id="prop1" value="0" /></label>
+        <label>銀行估值 2 <input type="number" step="0.01" id="prop2" value="0" /></label>
+        <label>銀行估值 3 <input type="number" step="0.01" id="prop3" value="0" /></label>
+        <label>未償還按揭本金 <input type="number" step="0.01" id="mortgageDebt" value="0" /></label>
+        <label>信用卡結欠總額 <input type="number" step="0.01" id="cardDebt" value="0" /></label>
+        <label>信用卡別名/後四位 <input type="text" id="cardMeta" placeholder="例：渣打 *8821（到期 2027-01-20）" /></label>
+        <label>本月收入（經常+非經常） <input type="number" step="0.01" id="monthlyIncome" value="0" /></label>
+        <label>本月支出（簽帳日計） <input type="number" step="0.01" id="monthlyExpense" value="0" /></label>
+        <label>年度被動收入估算 <input type="number" step="0.01" id="annualPassive" value="0" /></label>
+        <label style="grid-column: 1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" placeholder="例：修正 11 月外幣匯率" /></label>
+        <div style="grid-column: 1 / -1; display:flex; gap:8px;">
+          <button type="submit">儲存 / 更新快照</button>
+          <button type="button" class="secondary" id="deleteSnapBtn">刪除此快照</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card no-print">
+      <div class="card-head">
+        <h2>本地月結單 PDF / 文字快速解析（渣打 / 恒生 / Citi / 工銀亞洲 / 富途）</h2>
+      </div>
+      <div class="form-grid">
+        <label>選擇 PDF 檔案 <input type="file" id="pdfInput" accept="application/pdf" /></label>
+        <label style="grid-column: 1 / -1;">
+          或貼上結單文字（自動擷取金額與到期日）
+          <textarea id="stmtText" rows="3" placeholder="貼上信用卡/銀行/按揭/富途結單文字..."></textarea>
+        </label>
+      </div>
+      <div style="margin-top:8px; display:flex; gap:8px;">
+        <button type="button" id="parseBtn" class="secondary">解析並套用至表單</button>
+      </div>
+      <p class="kpi-label" id="parseStatus" style="margin-top:8px;"></p>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>歷史快照紀錄（點擊「載入/編輯」可回溯修改）</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>截數日</th>
+              <th>物業均價</th>
+              <th>按揭餘額</th>
+              <th>信用卡結欠</th>
+              <th>總資產</th>
+              <th>總負債</th>
+              <th>淨資產</th>
+              <th>儲蓄率</th>
+              <th class="no-print">操作</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
