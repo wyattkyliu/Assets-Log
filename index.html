@@ -25,9 +25,7 @@
 
     <section class="charts-grid">
       <div class="card">
-        <div class="card-head">
-          <h2>淨資產 vs 時間（歷史快照）</h2>
-        </div>
+        <div class="card-head"><h2>淨資產 vs 時間（歷史快照）</h2></div>
         <canvas id="lineChart" width="640" height="280"></canvas>
       </div>
 
@@ -48,26 +46,69 @@
     <section class="card no-print">
       <div class="card-head">
         <h2>新增 / 編輯截數快照</h2>
-        <select id="snapshotPicker"></select>
+        <div style="display:flex; gap:8px;">
+          <select id="snapshotPicker"></select>
+          <button type="button" class="secondary" id="resetFormBtn">Reset 歸零</button>
+        </div>
       </div>
+
       <form id="snapshotForm" class="form-grid">
         <label>截數日 <input type="date" id="snapDate" required /></label>
-        <label>港元活期 (HK$) <input type="number" step="0.01" id="hkdSav" value="0" /></label>
-        <label>港元定期 (HK$) <input type="number" step="0.01" id="hkdTd" value="0" /></label>
-        <label>外幣活期折算 (HK$) <input type="number" step="0.01" id="fxSav" value="0" /></label>
-        <label>外幣定期折算 (HK$) <input type="number" step="0.01" id="fxTd" value="0" /></label>
-        <label>股票市值 (港/美股) <input type="number" step="0.01" id="equitiesVal" value="0" /></label>
-        <label>債券資產 (銀債/綠債) <input type="number" step="0.01" id="bondsVal" value="0" /></label>
-        <label>銀行估值 1 <input type="number" step="0.01" id="prop1" value="0" /></label>
-        <label>銀行估值 2 <input type="number" step="0.01" id="prop2" value="0" /></label>
-        <label>銀行估值 3 <input type="number" step="0.01" id="prop3" value="0" /></label>
-        <label>未償還按揭本金 <input type="number" step="0.01" id="mortgageDebt" value="0" /></label>
-        <label>信用卡結欠總額 <input type="number" step="0.01" id="cardDebt" value="0" /></label>
-        <label>信用卡別名/後四位 <input type="text" id="cardMeta" placeholder="例：渣打 *8821（到期 2027-01-20）" /></label>
-        <label>本月收入（經常+非經常） <input type="number" step="0.01" id="monthlyIncome" value="0" /></label>
-        <label>本月支出（簽帳日計） <input type="number" step="0.01" id="monthlyExpense" value="0" /></label>
-        <label>年度被動收入估算 <input type="number" step="0.01" id="annualPassive" value="0" /></label>
-        <label style="grid-column: 1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" placeholder="例：修正 11 月外幣匯率" /></label>
+        <label>股票市值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="equitiesVal" value="0" /></label>
+        <label>債券資產 (HK$) <input type="number" step="0.01" inputmode="decimal" id="bondsVal" value="0" /></label>
+        <label>估值 1 (HK$) <input type="number" step="0.01" inputmode="decimal" id="prop1" value="0" /></label>
+        <label>估值 2 (HK$) <input type="number" step="0.01" inputmode="decimal" id="prop2" value="0" /></label>
+        <label>估值 3 (HK$) <input type="number" step="0.01" inputmode="decimal" id="prop3" value="0" /></label>
+        <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
+        <label>本月收入 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyIncome" value="0" /></label>
+        <label>本月支出 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyExpense" value="0" /></label>
+        <label>年度被動收入估算 (HK$) <input type="number" step="0.01" inputmode="decimal" id="annualPassive" value="0" /></label>
+        <label style="grid-column: 1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" /></label>
+
+        <div style="grid-column: 1 / -1;">
+          <div class="card-head">
+            <h3>存款戶口明細（港元/外幣 活期/定期）</h3>
+            <button type="button" class="secondary" id="addDepositBtn">+ 新增存款戶口</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>戶口別名</th>
+                  <th>尾數(4碼)</th>
+                  <th>類別</th>
+                  <th>幣種</th>
+                  <th>原幣結餘</th>
+                  <th>兌HKD匯率</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="depositRowsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="grid-column: 1 / -1;">
+          <div class="card-head">
+            <h3>信用卡明細</h3>
+            <button type="button" class="secondary" id="addCardBtn">+ 新增信用卡</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>卡別名</th>
+                  <th>尾數(4碼)</th>
+                  <th>到期還款日</th>
+                  <th>應繳還款額 (HK$)</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="cardRowsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div style="grid-column: 1 / -1; display:flex; gap:8px;">
           <button type="submit">儲存 / 更新快照</button>
           <button type="button" class="secondary" id="deleteSnapBtn">刪除此快照</button>
@@ -76,31 +117,28 @@
     </section>
 
     <section class="card no-print">
-      <div class="card-head">
-        <h2>本地月結單 PDF / 文字快速解析（渣打 / 恒生 / Citi / 工銀亞洲 / 富途）</h2>
-      </div>
+      <div class="card-head"><h2>本地月結單 PDF / 文字解析</h2></div>
       <div class="form-grid">
         <label>選擇 PDF 檔案 <input type="file" id="pdfInput" accept="application/pdf" /></label>
         <label style="grid-column: 1 / -1;">
-          或貼上結單文字（自動擷取金額與到期日）
-          <textarea id="stmtText" rows="3" placeholder="貼上信用卡/銀行/按揭/富途結單文字..."></textarea>
+          或貼上結單文字
+          <textarea id="stmtText" rows="3"></textarea>
         </label>
       </div>
-      <div style="margin-top:8px; display:flex; gap:8px;">
-        <button type="button" id="parseBtn" class="secondary">解析並套用至表單</button>
+      <div style="margin-top:8px;">
+        <button type="button" id="parseBtn" class="secondary">解析並套用</button>
       </div>
       <p class="kpi-label" id="parseStatus" style="margin-top:8px;"></p>
     </section>
 
     <section class="card">
-      <div class="card-head">
-        <h2>歷史快照紀錄（點擊「載入/編輯」可回溯修改）</h2>
-      </div>
+      <div class="card-head"><h2>歷史快照紀錄</h2></div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>截數日</th>
+              <th>存款合計</th>
               <th>物業均價</th>
               <th>按揭餘額</th>
               <th>信用卡結欠</th>
