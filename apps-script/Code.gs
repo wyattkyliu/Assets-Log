@@ -1,4 +1,5 @@
 const SS = SpreadsheetApp.getActiveSpreadsheet();
+const REQUIRED_TOKEN = ''; // 如需驗證可填入自訂字串；留空則不擋
 
 const SNAP_HEADERS = [
   'snapDate','cashTotal','equitiesVal','bondsVal','propertyAvg','propertyEquity',
@@ -9,16 +10,18 @@ const SNAP_HEADERS = [
 const DEP_HEADERS = ['snapDate','alias','last4','bucket','ccy','amount','fxRate','amountHkd'];
 const CARD_HEADERS = ['snapDate','alias','last4','dueDate','balance'];
 
+function isAuthorized(token) {
+  return !REQUIRED_TOKEN || String(token || '') === REQUIRED_TOKEN;
+}
+
 function doGet(e) {
   const p = e.parameter || {};
+  if (!isAuthorized(p.token)) return jsonOut({ error: 'Unauthorized' });
+
   const action = p.action || 'bootstrap';
-
   if (action === 'fxRate') {
-    const ccy = String(p.ccy || 'USD').toUpperCase();
-    const dateStr = String(p.date || '').trim();
-    return jsonOut(getFxToHkd(ccy, dateStr));
+    return jsonOut(getFxToHkd(String(p.ccy || 'USD').toUpperCase(), String(p.date || '').trim()));
   }
-
   if (action === 'bootstrap') {
     return jsonOut({
       snapshots: readSheetObjects('Snapshots'),
@@ -26,12 +29,13 @@ function doGet(e) {
       cards: readSheetObjects('Credit_Cards')
     });
   }
-
   return jsonOut({ error: 'Unknown action' });
 }
 
 function doPost(e) {
-  const body = JSON.parse(e.postData.contents || '{}');
+  const body = JSON.parse((e.postData && e.postData.contents) || '{}');
+  if (!isAuthorized(body.token)) return jsonOut({ error: 'Unauthorized' });
+
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -90,9 +94,7 @@ function doPost(e) {
 }
 
 function getFxToHkd(ccy, dateStr) {
-  if (ccy === 'HKD') {
-    return { ccy: 'HKD', date: dateStr || 'latest', rate: 1, source: 'identity' };
-  }
+  if (ccy === 'HKD') return { ccy: 'HKD', date: dateStr || 'latest', rate: 1, source: 'identity' };
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : 'latest';
   const urls = [
     `https://api.frankfurter.app/${safeDate}?from=${encodeURIComponent(ccy)}&to=HKD`,
@@ -122,9 +124,7 @@ function getFxToHkd(ccy, dateStr) {
 function ensureSheetWithHeaders(name, headers) {
   let sh = SS.getSheetByName(name);
   if (!sh) sh = SS.insertSheet(name);
-  if (sh.getLastRow() === 0) {
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
-  }
+  if (sh.getLastRow() === 0) sh.getRange(1, 1, 1, headers.length).setValues([headers]);
   return sh;
 }
 
