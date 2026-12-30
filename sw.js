@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wealth-pwa-v3';
+const CACHE_NAME = 'wealth-pwa-v4';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.json'];
 
 self.addEventListener('install', event => {
