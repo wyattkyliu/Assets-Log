@@ -93,18 +93,13 @@ function getStockQuote(market, ticker, dateStr) {
   const yahooSym = market === 'HK' ? `${clean.padStart(4, '0')}.HK` : clean;
   try {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=5d`;
-    const res = UrlFetchApp.fetch(url, {
-      muteHttpExceptions: true,
-      headers: { 'User-Agent': 'Mozilla/5.0' }
-    });
+    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
     if (res.getResponseCode() === 200) {
       const j = JSON.parse(res.getContentText());
       const meta = j && j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta;
       if (meta && typeof meta.regularMarketPrice === 'number') {
-        const name = meta.shortName || meta.longName || clean;
         const price = Number(meta.regularMarketPrice);
-        const prevClose = Number(meta.chartPreviousClose || meta.previousClose || price);
-        return { market, ticker: clean, symbol: yahooSym, source: 'yahoo', name, price, prevClose, fxToHkd };
+        return { market, ticker: clean, symbol: yahooSym, source: 'yahoo', name: meta.shortName || meta.longName || clean, price, prevClose: Number(meta.chartPreviousClose || meta.previousClose || price), fxToHkd };
       }
     }
   } catch (err) {}
@@ -137,13 +132,7 @@ function getStockQuote(market, ticker, dateStr) {
   SpreadsheetApp.flush();
   Utilities.sleep(1500);
   const vals = qSh.getRange('C2:F2').getValues()[0];
-  return {
-    market, ticker: clean, symbol: gfSym, source: 'googlefinance',
-    name: String(vals[0] || ''),
-    price: Number(vals[1]) || null,
-    prevClose: Number(vals[2]) || null,
-    fxToHkd: Number(vals[3]) || fxToHkd
-  };
+  return { market, ticker: clean, symbol: gfSym, source: 'googlefinance', name: String(vals[0] || ''), price: Number(vals[1]) || null, prevClose: Number(vals[2]) || null, fxToHkd: Number(vals[3]) || fxToHkd };
 }
 
 function getFxToHkd(ccy, dateStr) {
