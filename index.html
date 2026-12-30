@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f172a" />
-  <title>個人資產與現金流 PWA</title>
+  <title>個人資產與現金流</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
@@ -13,9 +13,9 @@
   <header class="app-header">
     <h1>個人資產與現金流追蹤</h1>
     <div class="toolbar">
-      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:240px" />
-      <input id="syncTokenInput" type="password" placeholder="同步 Token（選填）" style="width:140px" />
+      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:250px" />
       <button id="syncPullBtn" class="secondary" type="button">同步讀取</button>
+      <button id="syncPushBtn" class="secondary" type="button">立即同步全部</button>
       <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
       <button id="printBtn" type="button">列印/PDF</button>
     </div>
@@ -29,12 +29,11 @@
         <div class="card-head"><h2>淨資產 vs 時間（歷史快照）</h2></div>
         <canvas id="lineChart" width="640" height="280"></canvas>
       </div>
-
       <div class="card">
         <div class="card-head">
           <h2>資產類別佔比</h2>
           <select id="pieModeSelect">
-            <option value="include_equity">含物業（已償還本金/毛值）</option>
+            <option value="include_equity">含物業（已償還本金/淨權益）</option>
             <option value="include_gross">含物業（估值總額）</option>
             <option value="exclude_property">不含物業（現金＋投資）</option>
           </select>
@@ -55,15 +54,42 @@
 
       <form id="snapshotForm" class="form-grid">
         <label>截數日 <input type="date" id="snapDate" required /></label>
-        <label>股票市值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="equitiesVal" value="0" /></label>
-        <label>債券資產 (HK$) <input type="number" step="0.01" inputmode="decimal" id="bondsVal" value="0" /></label>
-        <label>估值 1 (HK$) <input type="number" step="0.01" inputmode="decimal" id="prop1" value="0" /></label>
-        <label>估值 2 (HK$) <input type="number" step="0.01" inputmode="decimal" id="prop2" value="0" /></label>
-        <label>估值 3 (HK$) <input type="number" step="0.01" inputmode="decimal" id="prop3" value="0" /></label>
-        <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
-        <label>本月收入 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyIncome" value="0" /></label>
-        <label>本月支出 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyExpense" value="0" /></label>
-        <label>年度被動收入估算 (HK$) <input type="number" step="0.01" inputmode="decimal" id="annualPassive" value="0" /></label>
+        <label>物業估值 (HK$)
+          <span class="num-wrap">
+            <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" />
+            <button type="button" class="secondary calc-btn" data-calc-target="propertyVal">🧮</button>
+          </span>
+        </label>
+        <label>債券資產 (HK$)
+          <span class="num-wrap">
+            <input type="number" step="0.01" inputmode="decimal" id="bondsVal" value="0" />
+            <button type="button" class="secondary calc-btn" data-calc-target="bondsVal">🧮</button>
+          </span>
+        </label>
+        <label>未償還按揭本金 (HK$)
+          <span class="num-wrap">
+            <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" />
+            <button type="button" class="secondary calc-btn" data-calc-target="mortgageDebt">🧮</button>
+          </span>
+        </label>
+        <label>本月收入 (HK$)
+          <span class="num-wrap">
+            <input type="number" step="0.01" inputmode="decimal" id="monthlyIncome" value="0" />
+            <button type="button" class="secondary calc-btn" data-calc-target="monthlyIncome">🧮</button>
+          </span>
+        </label>
+        <label>本月支出 (HK$)
+          <span class="num-wrap">
+            <input type="number" step="0.01" inputmode="decimal" id="monthlyExpense" value="0" />
+            <button type="button" class="secondary calc-btn" data-calc-target="monthlyExpense">🧮</button>
+          </span>
+        </label>
+        <label>年度被動收入估算 (HK$)
+          <span class="num-wrap">
+            <input type="number" step="0.01" inputmode="decimal" id="annualPassive" value="0" />
+            <button type="button" class="secondary calc-btn" data-calc-target="annualPassive">🧮</button>
+          </span>
+        </label>
         <label style="grid-column: 1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" /></label>
 
         <div style="grid-column: 1 / -1;">
@@ -78,13 +104,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>戶口別名</th>
-                  <th>尾數(4碼)</th>
-                  <th>類別</th>
-                  <th>幣種</th>
-                  <th>原幣結餘</th>
-                  <th>兌HKD匯率</th>
-                  <th>操作</th>
+                  <th>戶口別名</th><th>尾數(4碼)</th><th>類別</th><th>幣種</th><th>原幣結餘</th><th>匯率→HKD</th><th>操作</th>
                 </tr>
               </thead>
               <tbody id="depositRowsBody"></tbody>
@@ -101,14 +121,30 @@
             <table>
               <thead>
                 <tr>
-                  <th>卡別名</th>
-                  <th>尾數(4碼)</th>
-                  <th>到期還款日</th>
-                  <th>總結欠 (HK$)</th>
-                  <th>操作</th>
+                  <th>卡別名</th><th>尾數(4碼)</th><th>到期繳款日</th><th>總結欠 (HK$)</th><th>操作</th>
                 </tr>
               </thead>
               <tbody id="cardRowsBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style="grid-column: 1 / -1;">
+          <div class="card-head">
+            <h3>股票持倉明細（自動計算截數日市值）</h3>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="secondary" id="fetchPricesBtn">更新收市價</button>
+              <button type="button" class="secondary" id="addEquityBtn">+ 新增股票</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>戶口/券商</th><th>市場</th><th>代號</th><th>持倉數量</th><th>成本(HKD)</th><th>收市價(HKD)</th><th>市值(HKD)</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="equityRowsBody"></tbody>
             </table>
           </div>
         </div>
@@ -121,7 +157,7 @@
     </section>
 
     <section class="card no-print">
-      <div class="card-head"><h2>本地月結單 PDF / 文字解析</h2></div>
+      <div class="card-head"><h2>本地月結單 PDF / 文字解析（主動合併至現有帳戶）</h2></div>
       <div class="form-grid">
         <label>選擇 PDF 檔案 <input type="file" id="pdfInput" accept="application/pdf" /></label>
         <label style="grid-column: 1 / -1;">
@@ -130,9 +166,9 @@
         </label>
       </div>
       <div style="margin-top:8px;">
-        <button type="button" id="parseBtn" class="secondary">解析並套用</button>
+        <button type="button" id="parseBtn" class="secondary">解析並合併至帳戶</button>
       </div>
-      <p class="kpi-label" id="parseStatus" style="margin-top:8px;"></p>
+      <p class="kpi-label" id="statusBar" style="margin-top:8px;"></p>
     </section>
 
     <section class="card">
@@ -141,16 +177,7 @@
         <table>
           <thead>
             <tr>
-              <th>截數日</th>
-              <th>存款合計</th>
-              <th>物業均價</th>
-              <th>按揭餘額</th>
-              <th>信用卡總結欠</th>
-              <th>總資產</th>
-              <th>總負債</th>
-              <th>淨資產</th>
-              <th>儲蓄率</th>
-              <th class="no-print">操作</th>
+              <th>截數日</th><th>存款</th><th>股票市值</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
             </tr>
           </thead>
           <tbody id="historyBody"></tbody>
@@ -158,6 +185,14 @@
       </div>
     </section>
   </main>
+
+  <div class="calc-modal" id="calcModal" aria-hidden="true">
+    <div class="calc-box">
+      <div class="card-head"><strong>計算機輸入</strong><button type="button" class="secondary" id="calcCloseBtn">✕</button></div>
+      <input type="text" id="calcExpr" class="calc-expr" inputmode="decimal" />
+      <div class="calc-keys" id="calcKeys"></div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>
