@@ -84,7 +84,7 @@
           <table>
             <thead>
               <tr>
-                <th>截數日</th><th>存款</th><th>港股</th><th>美股(HKD)</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
+                <th>截數日</th><th>存款（含券商）</th><th>港股</th><th>美股(HKD)</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
               </tr>
             </thead>
             <tbody id="historyBody"></tbody>
@@ -162,12 +162,21 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>持倉明細與盈虧（Google Finance）</h2>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <h2>持倉明細與盈虧（Yahoo Finance / Stooq / Google Finance）</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="equitySourceMode" title="持倉來源模式">
+              <option value="manual">直接輸入持倉</option>
+              <option value="trades">依買賣紀錄自動顯示</option>
+            </select>
+            <select id="equityDisplayCcy" title="總市值顯示幣種">
+              <option value="HKD">總市值：HKD</option>
+              <option value="USD">總市值：USD</option>
+            </select>
             <button type="button" class="secondary" id="fetchQuotesBtn">更新名稱/現價/前收市</button>
             <button type="button" id="addEquityBtn">+ 新增股票持倉</button>
           </div>
         </div>
+        <div class="kpi-grid" id="equitySummaryGrid" style="margin-bottom:12px;"></div>
         <div class="table-wrap">
           <table>
             <thead>
