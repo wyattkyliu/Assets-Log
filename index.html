@@ -13,8 +13,8 @@
   <header class="app-header">
     <h1>個人資產與現金流追蹤</h1>
     <div class="toolbar">
-      <span id="syncBadge" class="sync-badge">本機模式</span>
-      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:240px" />
+      <span id="syncBadge" class="sync-badge">待同步</span>
+      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:230px" />
       <button id="syncPullBtn" class="secondary" type="button">讀取雲端</button>
       <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
       <button id="printBtn" type="button">列印/PDF</button>
@@ -22,165 +22,215 @@
   </header>
 
   <main class="container">
-    <section class="kpi-grid" id="kpiGrid"></section>
+    <nav class="tabs no-print" id="mainTabs">
+      <button type="button" class="secondary active-tab" data-view="overview">總覽</button>
+      <button type="button" class="secondary" data-view="bank">銀行戶口</button>
+      <button type="button" class="secondary" data-view="cards">信用卡戶口</button>
+      <button type="button" class="secondary" data-view="stocks">股票戶口</button>
+    </nav>
 
-    <section class="charts-grid">
-      <div class="card">
+    <section id="view-overview" class="view-panel active">
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <div class="charts-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2>資產走勢折線圖</h2>
+            <select id="lineModeSelect">
+              <option value="include_equity">含物業（已償還本金/淨權益）</option>
+              <option value="include_gross">含物業（估值總額）</option>
+              <option value="exclude_property">不含物業（現金＋投資）</option>
+            </select>
+          </div>
+          <canvas id="lineChart" width="640" height="280"></canvas>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>資產類別佔比</h2>
+            <select id="pieModeSelect">
+              <option value="include_equity">含物業（已償還本金/淨權益）</option>
+              <option value="include_gross">含物業（估值總額）</option>
+              <option value="exclude_property">不含物業（現金＋投資）</option>
+            </select>
+          </div>
+          <canvas id="pieChart" width="420" height="280"></canvas>
+          <div class="legend" id="pieLegend"></div>
+        </div>
+      </div>
+
+      <div class="card no-print">
         <div class="card-head">
-          <h2>資產走勢折線圖</h2>
-          <select id="lineModeSelect">
-            <option value="include_equity">含物業（已償還本金/淨權益）</option>
-            <option value="include_gross">含物業（估值總額）</option>
-            <option value="exclude_property">不含物業（現金＋投資）</option>
+          <h2>新增 / 編輯截數快照</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="snapshotPicker"></select>
+            <button type="button" class="secondary" id="resetFormBtn">Reset 歸零</button>
+          </div>
+        </div>
+
+        <form id="snapshotForm" class="form-grid">
+          <label>截數日 <input type="date" id="snapDate" required /></label>
+          <label>物業估值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" /></label>
+          <label>債券資產 (HK$) <input type="number" step="0.01" inputmode="decimal" id="bondsVal" value="0" /></label>
+          <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
+          <label>本月收入 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyIncome" value="0" /></label>
+          <label>本月支出 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyExpense" value="0" /></label>
+          <label>年度被動收入估算 (HK$) <input type="number" step="0.01" inputmode="decimal" id="annualPassive" value="0" /></label>
+          <label style="grid-column:1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" /></label>
+          <div style="grid-column:1 / -1; display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="submit">儲存並確認同步</button>
+            <button type="button" class="secondary" id="deleteSnapBtn">刪除此快照</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card no-print">
+        <div class="card-head">
+          <h2>本地月結單 PDF / 匯入</h2>
+          <select id="stmtTypeSelect">
+            <option value="bank_consolidated">銀行綜合月結單</option>
+            <option value="credit_card">信用卡月結單</option>
+            <option value="stock_statement">股票月結單</option>
           </select>
         </div>
-        <canvas id="lineChart" width="640" height="280"></canvas>
+        <div class="form-grid">
+          <label>選擇 PDF 檔案 <input type="file" id="pdfInput" accept="application/pdf" /></label>
+          <label style="grid-column:1 / -1;">
+            貼上內容
+            <textarea id="stmtText" rows="3"></textarea>
+          </label>
+        </div>
+        <div style="margin-top:8px;"><button type="button" id="parseBtn" class="secondary">解析並合併</button></div>
+        <p class="kpi-label" id="statusBar" style="margin-top:8px;"></p>
       </div>
+
+      <div class="card">
+        <div class="card-head"><h2>歷史快照紀錄</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>截數日</th><th>存款</th><th>股票(HKD)</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th></tr>
+            </thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-bank" class="view-panel">
       <div class="card">
         <div class="card-head">
-          <h2>資產類別佔比</h2>
-          <select id="pieModeSelect">
-            <option value="include_equity">含物業（已償還本金/淨權益）</option>
-            <option value="include_gross">含物業（估值總額）</option>
-            <option value="exclude_property">不含物業（現金＋投資）</option>
-          </select>
+          <h2>銀行戶口（Opening / Closing Balance）</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="bankFilterSelect"><option value="">全部戶口</option></select>
+            <button type="button" class="secondary" id="fetchFxBtn">帶入截數日匯率</button>
+            <button type="button" id="addDepositBtn">+ 新增存款戶口</button>
+          </div>
         </div>
-        <canvas id="pieChart" width="420" height="280"></canvas>
-        <div class="legend" id="pieLegend"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>戶口別名</th><th>尾數(4碼)</th><th>類別</th><th>幣種</th><th>Opening</th><th>Closing</th><th>匯率→HKD</th><th>折合 HKD</th><th>操作</th></tr>
+            </thead>
+            <tbody id="depositRowsBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
-    <section class="card no-print">
-      <div class="card-head">
-        <h2>新增 / 編輯截數快照（變更即時同步）</h2>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <select id="snapshotPicker"></select>
-          <button type="button" class="secondary" id="resetFormBtn">Reset 歸零</button>
+    <section id="view-cards" class="view-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>信用卡戶口與每月紀錄</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="cardFilterSelect"><option value="">全部信用卡</option></select>
+            <button type="button" id="addCardBtn">+ 新增信用卡</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>卡別名</th><th>尾數(4碼)</th><th>到期繳款日（自動順延假期）</th><th>總結欠 (HK$)</th><th>操作</th></tr>
+            </thead>
+            <tbody id="cardRowsBody"></tbody>
+          </table>
         </div>
       </div>
-
-      <form id="snapshotForm" class="form-grid">
-        <label>截數日 <input type="date" id="snapDate" required /></label>
-        <label>物業估值 (HK$) <input type="text" readonly data-calc-input data-label="物業估值 (HK$)" id="propertyVal" value="0" /></label>
-        <label>債券資產 (HK$) <input type="text" readonly data-calc-input data-label="債券資產 (HK$)" id="bondsVal" value="0" /></label>
-        <label>未償還按揭本金 (HK$) <input type="text" readonly data-calc-input data-label="未償還按揭本金 (HK$)" id="mortgageDebt" value="0" /></label>
-        <label>本月收入 (HK$) <input type="text" readonly data-calc-input data-label="本月收入 (HK$)" id="monthlyIncome" value="0" /></label>
-        <label>本月支出 (HK$) <input type="text" readonly data-calc-input data-label="本月支出 (HK$)" id="monthlyExpense" value="0" /></label>
-        <label>年度被動收入估算 (HK$) <input type="text" readonly data-calc-input data-label="年度被動收入估算 (HK$)" id="annualPassive" value="0" /></label>
-        <label style="grid-column: 1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" /></label>
-
-        <div style="grid-column: 1 / -1;">
-          <div class="card-head">
-            <h3>存款戶口明細（港元/外幣 活期/定期）</h3>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="secondary" id="fetchFxBtn">自動帶入截數日匯率</button>
-              <button type="button" class="secondary" id="addDepositBtn">+ 新增存款戶口</button>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>戶口別名</th><th>尾數(4碼)</th><th>類別</th><th>幣種</th><th>原幣結餘</th><th>匯率→HKD</th><th>折合 HKD</th><th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="depositRowsBody"></tbody>
-            </table>
-          </div>
+      <div class="card">
+        <div class="card-head"><h2>選定信用卡每月紀錄</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>截數日</th><th>卡別名</th><th>尾數</th><th>到期繳款日</th><th>總結欠 (HK$)</th></tr></thead>
+            <tbody id="cardHistoryBody"></tbody>
+          </table>
         </div>
-
-        <div style="grid-column: 1 / -1;">
-          <div class="card-head">
-            <h3>信用卡明細</h3>
-            <button type="button" class="secondary" id="addCardBtn">+ 新增信用卡</button>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>卡別名</th><th>尾數(4碼)</th><th>到期繳款日</th><th>總結欠 (HK$)</th><th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="cardRowsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div style="grid-column: 1 / -1;">
-          <div class="card-head">
-            <h3>股票持倉明細（美股用 USD、港股用 HKD；自動以 Google Finance 計價）</h3>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="secondary" id="fetchPricesBtn">更新截數日收市價</button>
-              <button type="button" class="secondary" id="addEquityBtn">+ 新增股票</button>
-            </div>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>戶口/券商</th><th>市場</th><th>代號</th><th>幣種</th><th>持倉數量</th><th>成本(原幣)</th><th>收市價(原幣)</th><th>匯率→HKD</th><th>市值(HKD)</th><th>操作</th>
-                </tr>
-              </thead>
-              <tbody id="equityRowsBody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div style="grid-column: 1 / -1; display:flex; gap:8px; flex-wrap:wrap;">
-          <button type="submit">儲存並確認同步</button>
-          <button type="button" class="secondary" id="deleteSnapBtn">刪除此快照</button>
-        </div>
-      </form>
+      </div>
     </section>
 
-    <section class="card no-print">
-      <div class="card-head">
-        <h2>本地月結單 PDF / 文字解析</h2>
-        <select id="stmtTypeSelect">
-          <option value="bank_consolidated">銀行綜合月結單</option>
-          <option value="credit_card">信用卡月結單</option>
-          <option value="stock_statement">股票月結單</option>
-        </select>
+    <section id="view-stocks" class="view-panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>股票戶口現金（HKD / USD）</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="brokerFilterSelect"><option value="">全部券商/戶口</option></select>
+            <button type="button" id="addBrokerCashBtn">+ 新增股票戶口現金</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>戶口/券商</th><th>HKD 現金</th><th>USD 現金</th><th>USD→HKD</th><th>操作</th></tr></thead>
+            <tbody id="brokerCashBody"></tbody>
+          </table>
+        </div>
       </div>
-      <div class="form-grid">
-        <label>選擇 PDF 檔案 <input type="file" id="pdfInput" accept="application/pdf" /></label>
-        <label style="grid-column: 1 / -1;">
-          或貼上結單文字
-          <textarea id="stmtText" rows="4"></textarea>
-        </label>
-      </div>
-      <div style="margin-top:8px;">
-        <button type="button" id="parseBtn" class="secondary">解析並合併至帳戶</button>
-      </div>
-      <p class="kpi-label" id="statusBar" style="margin-top:8px;"></p>
-    </section>
 
-    <section class="card">
-      <div class="card-head"><h2>歷史快照紀錄</h2></div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>截數日</th><th>存款</th><th>股票(HKD)</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
-            </tr>
-          </thead>
-          <tbody id="historyBody"></tbody>
-        </table>
+      <div class="card">
+        <div class="card-head">
+          <h2>持倉明細與盈虧（Google Finance）</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="secondary" id="fetchQuotesBtn">更新名稱/現價/前收市</button>
+            <button type="button" id="addEquityBtn">+ 新增股票持倉</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>戶口/券商</th><th>市場</th><th>代號</th><th>名稱</th><th>幣種</th><th>市值/數量</th><th>現價/成本</th>
+                <th>持倉盈虧</th><th>未實現盈虧</th><th>已實現盈虧</th><th>今日盈虧</th><th>佔比</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="equityRowsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>買賣紀錄（計算已實現盈虧與平均成本）</h2>
+          <button type="button" class="secondary" id="addTradeBtn">+ 新增買賣</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>日期</th><th>戶口</th><th>市場</th><th>代號</th><th>方向</th><th>數量</th><th>成交價</th><th>手續費</th><th>操作</th></tr></thead>
+            <tbody id="tradeRowsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>派息與手續費紀錄（股息留於股票戶口）</h2>
+          <button type="button" class="secondary" id="addDividendBtn">+ 新增派息</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>日期</th><th>戶口</th><th>代號</th><th>幣種</th><th>股息總額</th><th>手續費</th><th>淨股息</th><th>操作</th></tr></thead>
+            <tbody id="dividendRowsBody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
   </main>
-
-  <div class="calc-modal" id="calcModal" aria-hidden="true">
-    <div class="calc-box">
-      <div class="card-head">
-        <strong id="calcTitle">計算輸入</strong>
-        <button type="button" class="secondary" id="calcCloseBtn">✕</button>
-      </div>
-      <input type="text" id="calcExpr" class="calc-expr" inputmode="decimal" />
-      <div id="calcPreview" class="calc-preview"></div>
-      <div class="calc-keys" id="calcKeys"></div>
-    </div>
-  </div>
 
   <script src="app.js"></script>
 </body>
