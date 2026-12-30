@@ -12,6 +12,15 @@ const HEADERS = {
   _Quotes: ['symbol','targetDate','name','price','prevClose','fxToHkd','updatedAt']
 };
 
+function formatCellValue(val) {
+  if (val instanceof Date) {
+    const tz = SS.getSpreadsheetTimeZone() || 'Asia/Hong_Kong';
+    return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
+  }
+  const s = String(val ?? '');
+  return s.startsWith('@') ? s.slice(1) : val;
+}
+
 function doGet(e) {
   const p = e.parameter || {};
   const action = p.action || 'bootstrap';
@@ -76,13 +85,11 @@ function doPost(e) {
   }
 }
 
-// 優先使用免 Key 公開行情 API（Yahoo Finance → Stooq），失敗時回退 GOOGLEFINANCE
 function getStockQuote(market, ticker, dateStr) {
   const clean = String(ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
   const fxObj = market === 'US' ? getFxToHkd('USD', dateStr) : { rate: 1 };
   const fxToHkd = Number(fxObj.rate) || 7.78;
 
-  // 1) Yahoo Finance v8 Chart API（免 Key，支援港股 0700.HK / 美股 AAPL）
   const yahooSym = market === 'HK' ? `${clean.padStart(4, '0')}.HK` : clean;
   try {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=5d`;
@@ -102,7 +109,6 @@ function getStockQuote(market, ticker, dateStr) {
     }
   } catch (err) {}
 
-  // 2) Stooq CSV API 後備（免 Key）
   const stooqSym = market === 'HK' ? `${clean.replace(/^0+/, '')}.hk` : `${clean.toLowerCase()}.us`;
   try {
     const sRes = UrlFetchApp.fetch(`https://stooq.com/q/l/?s=${encodeURIComponent(stooqSym)}&f=sd2t2ohlcvn&e=csv`, { muteHttpExceptions: true });
@@ -118,7 +124,6 @@ function getStockQuote(market, ticker, dateStr) {
     }
   } catch (err) {}
 
-  // 3) GOOGLEFINANCE 最終後備
   const gfSym = market === 'HK' ? `HKG:${clean.padStart(4, '0')}` : clean;
   const qSh = ensureSheet('_Quotes', HEADERS._Quotes);
   qSh.getRange('A2:G2').setValues([[
@@ -168,7 +173,7 @@ function readSheet(name) {
   if (!sh || sh.getLastRow() < 2) return [];
   const vals = sh.getDataRange().getValues();
   const h = vals[0];
-  return vals.slice(1).map(row => Object.fromEntries(h.map((k, i) => [k, String(row[i] ?? '').startsWith('@') ? String(row[i]).slice(1) : row[i]])));
+  return vals.slice(1).map(row => Object.fromEntries(h.map((k, i) => [k, formatCellValue(row[i])])));
 }
 
 function upsertRow(name, headers, obj) {
@@ -176,7 +181,10 @@ function upsertRow(name, headers, obj) {
   const vals = sh.getDataRange().getValues();
   const row = headers.map(k => obj[k] ?? '');
   for (let i = 1; i < vals.length; i++) {
-    if (String(vals[i][0]) === String(obj[headers[0]])) { sh.getRange(i + 1, 1, 1, row.length).setValues([row]); return; }
+    if (String(formatCellValue(vals[i][0])) === String(obj[headers[0]])) {
+      sh.getRange(i + 1, 1, 1, row.length).setValues([row]);
+      return;
+    }
   }
   sh.appendRow(row);
 }
@@ -185,7 +193,9 @@ function replaceByDate(name, headers, dateStr, rows) {
   const sh = ensureSheet(name, headers);
   const vals = sh.getDataRange().getValues();
   const kept = [headers];
-  for (let i = 1; i < vals.length; i++) { if (String(vals[i][0]) !== String(dateStr)) kept.push(vals[i]); }
+  for (let i = 1; i < vals.length; i++) {
+    if (String(formatCellValue(vals[i][0])) !== String(dateStr)) kept.push(vals[i]);
+  }
   rows.forEach(r => kept.push(r));
   sh.clearContents();
   sh.getRange(1, 1, kept.length, headers.length).setValues(kept);
