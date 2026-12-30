@@ -4,17 +4,22 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0f172a" />
-  <title>個人資產與現金流 PWA</title>
+  <title>個人資產追蹤 PWA</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 </head>
 <body>
   <header class="app-header">
-    <h1>個人資產與現金流追蹤</h1>
+    <h1>個人資產追蹤</h1>
     <div class="toolbar">
+      <select id="globalModeSelect" title="全局顯示模式">
+        <option value="include_equity">含物業（已償還本金/淨權益）</option>
+        <option value="include_gross">含物業（估值總額）</option>
+        <option value="exclude_property">不含物業（剔除樓價與按揭）</option>
+      </select>
+      <span id="tzBadge" class="sync-badge"></span>
       <span id="syncBadge" class="sync-badge">待同步</span>
-      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:230px" />
+      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:220px" />
       <button id="syncPullBtn" class="secondary" type="button">讀取雲端</button>
       <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
       <button id="printBtn" type="button">列印/PDF</button>
@@ -36,22 +41,14 @@
         <div class="card">
           <div class="card-head">
             <h2>資產走勢折線圖</h2>
-            <select id="lineModeSelect">
-              <option value="include_equity">含物業（已償還本金/淨權益）</option>
-              <option value="include_gross">含物業（估值總額）</option>
-              <option value="exclude_property">不含物業（現金＋投資）</option>
-            </select>
+            <span class="kpi-label" id="lineModeLabel"></span>
           </div>
           <canvas id="lineChart" width="640" height="280"></canvas>
         </div>
         <div class="card">
           <div class="card-head">
             <h2>資產類別佔比</h2>
-            <select id="pieModeSelect">
-              <option value="include_equity">含物業（已償還本金/淨權益）</option>
-              <option value="include_gross">含物業（估值總額）</option>
-              <option value="exclude_property">不含物業（現金＋投資）</option>
-            </select>
+            <span class="kpi-label" id="pieModeLabel"></span>
           </div>
           <canvas id="pieChart" width="420" height="280"></canvas>
           <div class="legend" id="pieLegend"></div>
@@ -72,34 +69,12 @@
           <label>物業估值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" /></label>
           <label>債券資產 (HK$) <input type="number" step="0.01" inputmode="decimal" id="bondsVal" value="0" /></label>
           <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
-          <label>本月收入 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyIncome" value="0" /></label>
-          <label>本月支出 (HK$) <input type="number" step="0.01" inputmode="decimal" id="monthlyExpense" value="0" /></label>
-          <label>年度被動收入估算 (HK$) <input type="number" step="0.01" inputmode="decimal" id="annualPassive" value="0" /></label>
           <label style="grid-column:1 / -1;">備註 / 修正說明 <input type="text" id="snapNotes" /></label>
           <div style="grid-column:1 / -1; display:flex; gap:8px; flex-wrap:wrap;">
             <button type="submit">儲存並確認同步</button>
             <button type="button" class="secondary" id="deleteSnapBtn">刪除此快照</button>
           </div>
         </form>
-      </div>
-
-      <div class="card no-print">
-        <div class="card-head">
-          <h2>本地月結單 PDF / 匯入</h2>
-          <select id="stmtTypeSelect">
-            <option value="bank_consolidated">銀行綜合月結單</option>
-            <option value="credit_card">信用卡月結單</option>
-            <option value="stock_statement">股票月結單</option>
-          </select>
-        </div>
-        <div class="form-grid">
-          <label>選擇 PDF 檔案 <input type="file" id="pdfInput" accept="application/pdf" /></label>
-          <label style="grid-column:1 / -1;">
-            貼上內容
-            <textarea id="stmtText" rows="3"></textarea>
-          </label>
-        </div>
-        <div style="margin-top:8px;"><button type="button" id="parseBtn" class="secondary">解析並合併</button></div>
         <p class="kpi-label" id="statusBar" style="margin-top:8px;"></p>
       </div>
 
@@ -108,7 +83,9 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>截數日</th><th>存款</th><th>股票(HKD)</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th></tr>
+              <tr>
+                <th>截數日</th><th>存款</th><th>港股</th><th>美股(HKD)</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
+              </tr>
             </thead>
             <tbody id="historyBody"></tbody>
           </table>
