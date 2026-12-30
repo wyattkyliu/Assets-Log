@@ -1,92 +1,77 @@
 const SS = SpreadsheetApp.getActiveSpreadsheet();
-const REQUIRED_TOKEN = ''; // 如需驗證可填入自訂字串；留空則不擋
 
-const SNAP_HEADERS = [
-  'snapDate','cashTotal','equitiesVal','bondsVal','propertyAvg','propertyEquity',
-  'mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth',
-  'monthlyIncome','monthlyExpense','savingsRate','annualPassive','fireRatio','notes'
-];
-
-const DEP_HEADERS = ['snapDate','alias','last4','bucket','ccy','amount','fxRate','amountHkd'];
-const CARD_HEADERS = ['snapDate','alias','last4','dueDate','balance'];
-
-function isAuthorized(token) {
-  return !REQUIRED_TOKEN || String(token || '') === REQUIRED_TOKEN;
-}
+const HEADERS = {
+  Snapshots: [
+    'snapDate','cashTotal','equitiesVal','bondsVal','propertyVal','propertyEquity',
+    'mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth',
+    'monthlyIncome','monthlyExpense','savingsRate','annualPassive','fireRatio','notes'
+  ],
+  Cash_Accounts: ['snapDate','alias','last4','bucket','ccy','amount','fxRate','amountHkd'],
+  Credit_Cards: ['snapDate','alias','last4','dueDate','balance'],
+  Equities: ['snapDate','broker','market','ticker','shares','avgCost','price','marketValue'],
+  Property_Valuations: ['snapDate','source1','val1','avgHkd']
+};
 
 function doGet(e) {
   const p = e.parameter || {};
-  if (!isAuthorized(p.token)) return jsonOut({ error: 'Unauthorized' });
-
   const action = p.action || 'bootstrap';
   if (action === 'fxRate') {
-    return jsonOut(getFxToHkd(String(p.ccy || 'USD').toUpperCase(), String(p.date || '').trim()));
+    return jsonOut(getFxToHkd(String(p.ccy || 'USD').toUpperCase(), String(p.date || '')));
   }
   if (action === 'bootstrap') {
     return jsonOut({
-      snapshots: readSheetObjects('Snapshots'),
-      deposits: readSheetObjects('Cash_Accounts'),
-      cards: readSheetObjects('Credit_Cards')
+      snapshots: readSheet('Snapshots'),
+      deposits: readSheet('Cash_Accounts'),
+      cards: readSheet('Credit_Cards'),
+      equities: readSheet('Equities')
     });
   }
   return jsonOut({ error: 'Unknown action' });
 }
 
 function doPost(e) {
-  const body = JSON.parse((e.postData && e.postData.contents) || '{}');
-  if (!isAuthorized(body.token)) return jsonOut({ error: 'Unauthorized' });
-
+  const body = JSON.parse(e.postData.contents || '{}');
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    if (body.action === 'syncFullSnapshot') {
+    if (body.action === 'syncAll') {
       const snap = body.snapshot || {};
-      const snapDate = String(snap.snapDate || '');
-      if (!snapDate) return jsonOut({ error: 'Missing snapDate' });
+      const d = String(snap.snapDate || '');
+      if (!d) return jsonOut({ error: 'Missing snapDate' });
 
-      ensureSheetWithHeaders('Snapshots', SNAP_HEADERS);
-      ensureSheetWithHeaders('Cash_Accounts', DEP_HEADERS);
-      ensureSheetWithHeaders('Credit_Cards', CARD_HEADERS);
+      Object.keys(HEADERS).forEach(name => ensureSheet(name, HEADERS[name]));
+      upsertRow('Snapshots', HEADERS.Snapshots, snap);
 
-      upsertSnapshotRow(snap);
-
-      const depRows = (body.deposits || []).map(d => {
-        const ccy = String(d.ccy || 'HKD').toUpperCase();
-        const fxRate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
-        const amount = Number(d.amount || 0);
-        return [
-          snapDate,
-          d.alias || '',
-          String(d.last4 || '').replace(/\D/g, '').slice(-4),
-          d.bucket || 'HKD_SAV',
-          ccy,
-          amount,
-          fxRate,
-          amount * fxRate
-        ];
+      const depRows = (body.deposits || []).map(x => {
+        const ccy = String(x.ccy || 'HKD').toUpperCase();
+        const rate = ccy === 'HKD' ? 1 : Number(x.fxRate || 1);
+        const amt = Number(x.amount || 0);
+        return [d, x.alias || '', String(x.last4 || '').replace(/\D/g, '').slice(-4), x.bucket || 'HKD_SAV', ccy, amt, rate, amt * rate];
       });
-      replaceRowsForDate('Cash_Accounts', DEP_HEADERS, snapDate, depRows);
+      replaceByDate('Cash_Accounts', HEADERS.Cash_Accounts, d, depRows);
 
-      const cardRows = (body.cards || []).map(c => [
-        snapDate,
-        c.alias || '',
-        String(c.last4 || '').replace(/\D/g, '').slice(-4),
-        c.dueDate || '',
-        Number(c.balance || 0)
+      const cardRows = (body.cards || []).map(x => [
+        d, x.alias || '', String(x.last4 || '').replace(/\D/g, '').slice(-4), x.dueDate || '', Number(x.balance || 0)
       ]);
-      replaceRowsForDate('Credit_Cards', CARD_HEADERS, snapDate, cardRows);
+      replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, cardRows);
 
-      return jsonOut({ ok: true, snapDate, depositsCount: depRows.length, cardsCount: cardRows.length });
+      const eqRows = (body.equities || []).map(x => {
+        const sh = Number(x.shares || 0);
+        const pr = Number(x.price || 0);
+        return [d, x.broker || '', x.market || 'HK', x.ticker || '', sh, Number(x.avgCost || 0), pr, sh * pr];
+      });
+      replaceByDate('Equities', HEADERS.Equities, d, eqRows);
+
+      replaceByDate('Property_Valuations', HEADERS.Property_Valuations, d, [[d, 'MANUAL', Number(snap.propertyVal || 0), Number(snap.propertyVal || 0)]]);
+      return jsonOut({ ok: true, snapDate: d });
     }
 
     if (body.action === 'deleteSnapshot') {
-      const snapDate = String(body.snapDate || '');
-      deleteRowsForDate('Snapshots', snapDate);
-      deleteRowsForDate('Cash_Accounts', snapDate);
-      deleteRowsForDate('Credit_Cards', snapDate);
-      return jsonOut({ ok: true, deleted: snapDate });
+      const d = String(body.snapDate || '');
+      ['Snapshots', 'Cash_Accounts', 'Credit_Cards', 'Equities', 'Property_Valuations']
+        .forEach(name => replaceByDate(name, HEADERS[name], d, []));
+      return jsonOut({ ok: true, deleted: d });
     }
-
     return jsonOut({ error: 'Unsupported action' });
   } finally {
     lock.releaseLock();
@@ -94,91 +79,63 @@ function doPost(e) {
 }
 
 function getFxToHkd(ccy, dateStr) {
-  if (ccy === 'HKD') return { ccy: 'HKD', date: dateStr || 'latest', rate: 1, source: 'identity' };
-  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : 'latest';
-  const urls = [
-    `https://api.frankfurter.app/${safeDate}?from=${encodeURIComponent(ccy)}&to=HKD`,
+  if (ccy === 'HKD') return { ccy: 'HKD', rate: 1 };
+  const safe = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : 'latest';
+  for (const url of [
+    `https://api.frankfurter.app/${safe}?from=${encodeURIComponent(ccy)}&to=HKD`,
     `https://api.frankfurter.app/latest?from=${encodeURIComponent(ccy)}&to=HKD`
-  ];
-  for (let i = 0; i < urls.length; i++) {
+  ]) {
     try {
-      const resp = UrlFetchApp.fetch(urls[i], { muteHttpExceptions: true });
-      if (resp.getResponseCode() === 200) {
-        const data = JSON.parse(resp.getContentText());
-        const rate = data && data.rates && data.rates.HKD;
-        if (rate) {
-          return {
-            ccy,
-            requestedDate: safeDate,
-            effectiveDate: data.date || safeDate,
-            rate: Number(rate),
-            source: i === 0 ? 'frankfurter_dated' : 'frankfurter_latest_fallback'
-          };
-        }
+      const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      if (r.getResponseCode() === 200) {
+        const j = JSON.parse(r.getContentText());
+        if (j && j.rates && j.rates.HKD) return { ccy, rate: Number(j.rates.HKD), date: j.date };
       }
     } catch (err) {}
   }
-  return { ccy, requestedDate: safeDate, rate: null, error: 'FX lookup failed' };
+  return { ccy, rate: null };
 }
 
-function ensureSheetWithHeaders(name, headers) {
+function ensureSheet(name, headers) {
   let sh = SS.getSheetByName(name);
   if (!sh) sh = SS.insertSheet(name);
   if (sh.getLastRow() === 0) sh.getRange(1, 1, 1, headers.length).setValues([headers]);
   return sh;
 }
 
-function readSheetObjects(name) {
+function readSheet(name) {
   const sh = SS.getSheetByName(name);
   if (!sh || sh.getLastRow() < 2) return [];
-  const values = sh.getDataRange().getValues();
-  const headers = values[0];
-  return values.slice(1).map(row => {
-    const obj = {};
-    headers.forEach((h, i) => obj[h] = row[i]);
-    return obj;
-  });
+  const vals = sh.getDataRange().getValues();
+  const h = vals[0];
+  return vals.slice(1).map(row => Object.fromEntries(h.map((k, i) => [k, row[i]])));
 }
 
-function upsertSnapshotRow(snap) {
-  const sh = SS.getSheetByName('Snapshots');
-  const values = sh.getDataRange().getValues();
-  const rowArr = SNAP_HEADERS.map(h => snap[h] ?? '');
-  for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) === String(snap.snapDate)) {
-      sh.getRange(i + 1, 1, 1, rowArr.length).setValues([rowArr]);
+function upsertRow(name, headers, obj) {
+  const sh = SS.getSheetByName(name);
+  const vals = sh.getDataRange().getValues();
+  const row = headers.map(k => obj[k] ?? '');
+  for (let i = 1; i < vals.length; i++) {
+    if (String(vals[i][0]) === String(obj[headers[0]])) {
+      sh.getRange(i + 1, 1, 1, row.length).setValues([row]);
       return;
     }
   }
-  sh.appendRow(rowArr);
+  sh.appendRow(row);
 }
 
-function replaceRowsForDate(name, headers, dateStr, rows) {
-  const sh = SS.getSheetByName(name);
-  const values = sh.getDataRange().getValues();
+function replaceByDate(name, headers, dateStr, rows) {
+  const sh = ensureSheet(name, headers);
+  const vals = sh.getDataRange().getValues();
   const kept = [headers];
-  for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) !== String(dateStr)) kept.push(values[i]);
+  for (let i = 1; i < vals.length; i++) {
+    if (String(vals[i][0]) !== String(dateStr)) kept.push(vals[i]);
   }
   rows.forEach(r => kept.push(r));
   sh.clearContents();
   sh.getRange(1, 1, kept.length, headers.length).setValues(kept);
 }
 
-function deleteRowsForDate(name, dateStr) {
-  const sh = SS.getSheetByName(name);
-  if (!sh || sh.getLastRow() < 2) return;
-  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
-  const values = sh.getDataRange().getValues();
-  const kept = [headers];
-  for (let i = 1; i < values.length; i++) {
-    if (String(values[i][0]) !== String(dateStr)) kept.push(values[i]);
-  }
-  sh.clearContents();
-  sh.getRange(1, 1, kept.length, headers.length).setValues(kept);
-}
-
 function jsonOut(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
