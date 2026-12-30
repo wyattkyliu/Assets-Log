@@ -76,22 +76,69 @@ function doPost(e) {
   }
 }
 
+// 優先使用免 Key 公開行情 API（Yahoo Finance → Stooq），失敗時回退 GOOGLEFINANCE
 function getStockQuote(market, ticker, dateStr) {
   const clean = String(ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
-  const sym = market === 'HK' ? `HKG:${clean.padStart(4, '0')}` : clean;
+  const fxObj = market === 'US' ? getFxToHkd('USD', dateStr) : { rate: 1 };
+  const fxToHkd = Number(fxObj.rate) || 7.78;
+
+  // 1) Yahoo Finance v8 Chart API（免 Key，支援港股 0700.HK / 美股 AAPL）
+  const yahooSym = market === 'HK' ? `${clean.padStart(4, '0')}.HK` : clean;
+  try {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=5d`;
+    const res = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    if (res.getResponseCode() === 200) {
+      const j = JSON.parse(res.getContentText());
+      const meta = j && j.chart && j.chart.result && j.chart.result[0] && j.chart.result[0].meta;
+      if (meta && typeof meta.regularMarketPrice === 'number') {
+        const name = meta.shortName || meta.longName || clean;
+        const price = Number(meta.regularMarketPrice);
+        const prevClose = Number(meta.chartPreviousClose || meta.previousClose || price);
+        return { market, ticker: clean, symbol: yahooSym, source: 'yahoo', name, price, prevClose, fxToHkd };
+      }
+    }
+  } catch (err) {}
+
+  // 2) Stooq CSV API 後備（免 Key）
+  const stooqSym = market === 'HK' ? `${clean.replace(/^0+/, '')}.hk` : `${clean.toLowerCase()}.us`;
+  try {
+    const sRes = UrlFetchApp.fetch(`https://stooq.com/q/l/?s=${encodeURIComponent(stooqSym)}&f=sd2t2ohlcvn&e=csv`, { muteHttpExceptions: true });
+    if (sRes.getResponseCode() === 200) {
+      const lines = sRes.getContentText().trim().split('\n');
+      if (lines.length >= 1) {
+        const cols = lines[0].split(',');
+        const close = Number(cols[6]);
+        if (!isNaN(close) && close > 0) {
+          return { market, ticker: clean, symbol: stooqSym, source: 'stooq', name: (cols[8] || '').replace(/"/g, '') || clean, price: close, prevClose: close, fxToHkd };
+        }
+      }
+    }
+  } catch (err) {}
+
+  // 3) GOOGLEFINANCE 最終後備
+  const gfSym = market === 'HK' ? `HKG:${clean.padStart(4, '0')}` : clean;
   const qSh = ensureSheet('_Quotes', HEADERS._Quotes);
   qSh.getRange('A2:G2').setValues([[
-    sym, dateStr || 'latest',
-    `=IFERROR(GOOGLEFINANCE("${sym}","name"),"")`,
-    `=IFERROR(GOOGLEFINANCE("${sym}","price"),"")`,
-    `=IFERROR(GOOGLEFINANCE("${sym}","closeyester"),"")`,
-    market === 'US' ? `=IFERROR(GOOGLEFINANCE("CURRENCY:USDHKD"),7.78)` : 1,
+    gfSym, dateStr || 'latest',
+    `=IFERROR(GOOGLEFINANCE("${gfSym}","name"),"")`,
+    `=IFERROR(GOOGLEFINANCE("${gfSym}","price"),"")`,
+    `=IFERROR(GOOGLEFINANCE("${gfSym}","closeyester"),"")`,
+    market === 'US' ? `=IFERROR(GOOGLEFINANCE("CURRENCY:USDHKD"),${fxToHkd})` : 1,
     new Date().toISOString()
   ]]);
   SpreadsheetApp.flush();
-  Utilities.sleep(1200);
+  Utilities.sleep(1500);
   const vals = qSh.getRange('C2:F2').getValues()[0];
-  return { market, ticker: clean, symbol: sym, name: String(vals[0] || ''), price: Number(vals[1]) || null, prevClose: Number(vals[2]) || null, fxToHkd: Number(vals[3]) || 1 };
+  return {
+    market, ticker: clean, symbol: gfSym, source: 'googlefinance',
+    name: String(vals[0] || ''),
+    price: Number(vals[1]) || null,
+    prevClose: Number(vals[2]) || null,
+    fxToHkd: Number(vals[3]) || fxToHkd
+  };
 }
 
 function getFxToHkd(ccy, dateStr) {
