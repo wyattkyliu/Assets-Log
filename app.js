@@ -1094,4 +1094,161 @@
       const [moved] = arr.splice(fromIdx, 1);
       arr.splice(toIdx, 0, moved);
       state[prop] = arr;
-      state.sortState[state.dragInfo.kind === 'd' ? 'bank' : (state.dragInfo.kind === 'c' ? 'card' :
+      state.sortState[state.dragInfo.kind === 'd' ? 'bank' : (state.dragInfo.kind === 'c' ? 'card' : 'eq')].key = '';
+      renderAll();
+    });
+
+    ['pieChart', 'stockMarketPie', 'stockHoldingsPie'].forEach(id => {
+      const cv = $(id);
+      if (!cv) return;
+      cv.addEventListener('mousemove', e => {
+        const info = state.pieRegions.get(id);
+        if (!info || !info.regions.length) return hideChartTooltip();
+        const rect = cv.getBoundingClientRect();
+        const x = (e.clientX - rect.left) * (cv.width / (rect.width || 1)) - info.cx;
+        const y = (e.clientY - rect.top) * (cv.height / (rect.height || 1)) - info.cy;
+        if (Math.hypot(x, y) > info.r) return hideChartTooltip();
+        let ang = Math.atan2(y, x) + Math.PI / 2;
+        if (ang < 0) ang += Math.PI * 2;
+        const hit = info.regions.find(r => ang >= (r.start + Math.PI / 2) && ang <= (r.end + Math.PI / 2));
+        if (!hit) return hideChartTooltip();
+        showChartTooltip(e, `<strong>${hit.label}</strong><br>${hit.fmt(hit)} (${hit.pct.toFixed(1)}%)`);
+      });
+      cv.addEventListener('mouseleave', hideChartTooltip);
+    });
+
+    document.addEventListener('input', e => {
+      const t = e.target;
+      if (!t?.dataset?.kind) return;
+      const map = { d: state.deposits, c: state.cards, b: state.brokerCash, e: state.equities, t: state.trades, v: state.dividends };
+      const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
+      if (!row) return;
+      const f = t.dataset.f;
+      const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross'];
+      row[f] = f === 'last4' ? last4Only(t.value) : (numFields.includes(f) ? Number(t.value || 0) : (f === 'ticker' ? String(t.value).trim().toUpperCase() : (['date','dueDate'].includes(f) ? normalizeDateStr(t.value) : t.value)));
+
+      if (t.dataset.kind === 'd') {
+        const ccy = String(row.ccy || 'HKD').toUpperCase();
+        const rate = ccy === 'HKD' ? 1 : Number(row.fxRate || 1);
+        const cell = document.querySelector(`[data-calc="d-hkd-${row.rowId}"]`);
+        if (cell) cell.textContent = fmtHkd(Number(row.balance || 0) * rate);
+      }
+      if ((t.dataset.kind === 'e' || t.dataset.kind === 't') && f === 'ticker') {
+        scheduleQuoteFetch(row.market || 'HK', row.ticker, `${t.dataset.kind}:${row.rowId}`);
+      }
+    });
+
+    document.addEventListener('change', e => {
+      const t = e.target;
+      if (!t?.dataset?.kind) return;
+      const map = { d: state.deposits, c: state.cards, b: state.brokerCash, e: state.equities, t: state.trades, v: state.dividends };
+      const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
+      if (!row) return;
+      const f = t.dataset.f;
+      if (t.dataset.kind === 'd' && f === 'ccy') fetchSingleFx(row.ccy, row.rowId);
+      if (t.dataset.kind === 'c' && f === 'alias' && !row.dueDate) {
+        const prevCard = [...state.snapshots].reverse().flatMap(s => s.cards || []).find(x => x.alias === row.alias && x.dueDate);
+        if (prevCard) row.dueDate = addOneMonthAdjusted(prevCard.dueDate);
+      }
+      if (t.dataset.kind === 'c' && f === 'dueDate') row.dueDate = adjustDueDateBackward(row.dueDate);
+      if (t.dataset.kind === 't' && (f === 'ticker' || f === 'market' || f === 'qty' || f === 'side')) {
+        scheduleQuoteFetch(row.market || 'HK', row.ticker, `${t.dataset.kind}:${row.rowId}`);
+      }
+      renderAll();
+    });
+
+    $('propertyVal')?.addEventListener('input', renderPropertySummary);
+    $('mortgageDebt')?.addEventListener('input', renderPropertySummary);
+    $('closeLedgerBtn')?.addEventListener('click', () => { state.selectedLedgerKey = null; renderStockLedgerPanel(); });
+
+    $('addDepositBtn')?.addEventListener('click', () => { state.deposits.push({ rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', balance: 0, fxRate: 1 }); renderAll(); });
+    $('addCardBtn')?.addEventListener('click', () => { state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', balance: 0 }); renderAll(); });
+    $('addBrokerCashBtn')?.addEventListener('click', () => { state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: 7.78 }); renderAll(); });
+    $('addEquityBtn')?.addEventListener('click', () => {
+      state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', name: '', shares: 0, avgCost: 0, price: 0, prevClose: 0, fxRate: 1, _origin: 'manual' });
+      renderAll();
+    });
+    $('addTradeBtn')?.addEventListener('click', () => { state.trades.push({ rowId: uid(), date: normalizeDateStr($('snapDate')?.value) || localDateStr(), broker: '', market: 'HK', ticker: '', side: 'BUY', qty: 0, price: 0, fee: 0 }); renderAll(); });
+    $('addDividendBtn')?.addEventListener('click', () => { state.dividends.push({ rowId: uid(), date: normalizeDateStr($('snapDate')?.value) || localDateStr(), broker: '', ticker: '', ccy: 'HKD', gross: 0, fee: 0 }); renderAll(); });
+
+    $('resetFormBtn')?.addEventListener('click', () => {
+      ['propertyVal','bondsVal','mortgageDebt'].forEach(id => { if ($(id)) $(id).value = 0; });
+      if ($('snapNotes')) $('snapNotes').value = '';
+      state.deposits = []; state.cards = []; state.brokerCash = []; state.equities = []; state.trades = []; state.dividends = [];
+      state.selectedLedgerKey = null;
+      renderAll();
+    });
+
+    $('globalSaveBtn')?.addEventListener('click', saveAndSync);
+    $('globalDeleteSnapBtn')?.addEventListener('click', e => deleteSnapshotByDate($('snapDate')?.value, e.currentTarget));
+    $('snapshotForm')?.addEventListener('submit', e => { e.preventDefault(); saveAndSync(); });
+    $('syncPullBtn')?.addEventListener('click', () => pullFromSheet(false));
+    $('fetchFxBtn')?.addEventListener('click', fetchFxRates);
+    $('fetchQuotesBtn')?.addEventListener('click', () => fetchQuotes(false));
+    $('bankFilterSelect')?.addEventListener('change', e => { state.bankFilter = e.target.value; renderBankView(); });
+    $('cardFilterSelect')?.addEventListener('change', e => { state.cardFilter = e.target.value; renderCardsView(); });
+    $('brokerFilterSelect')?.addEventListener('change', e => { state.brokerFilter = e.target.value; renderStocksView(); });
+    $('showZeroQtyCheckbox')?.addEventListener('change', e => { state.showZeroQty = Boolean(e.target.checked); renderStocksView(); });
+    $('equityDisplayCcy')?.addEventListener('change', e => { state.equityDisplayCcy = e.target.value; renderAll(); });
+    $('globalModeSelect')?.addEventListener('change', renderOverview);
+    $('snapshotPicker')?.addEventListener('change', e => {
+      if (!e.target.value) return;
+      document.querySelector(`[data-load="${CSS.escape(e.target.value)}"]`)?.click();
+    });
+    $('printBtn')?.addEventListener('click', () => window.print());
+    $('exportCsvBtn')?.addEventListener('click', () => {
+      const mode = $('globalModeSelect')?.value || 'include_equity';
+      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsValUsd','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','notes'];
+      const csv = [
+        cols.join(','),
+        ...state.snapshots.map(s => {
+          const m = getModeMetrics(s, mode);
+          const row = { ...s, ...m, snapDate: normalizeDateStr(s.snapDate) };
+          return cols.map(c => JSON.stringify(row[c] ?? '')).join(',');
+        })
+      ].join('\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      a.download = `wealth-${localDateStr()}.csv`;
+      a.click();
+    });
+    if ($('apiUrlInput')) {
+      $('apiUrlInput').value = state.apiUrl;
+      $('apiUrlInput').addEventListener('change', e => { state.apiUrl = e.target.value.trim(); safeStorageSet(API_URL_KEY, state.apiUrl); });
+    }
+  }
+
+  try {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    if ($('tzBadge')) $('tzBadge').textContent = SYS_TZ;
+    const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v10') || safeStorageGet('hk_wealth_snapshots_v9');
+    state.snapshots = raw ? JSON.parse(raw).map(computeSnapshot) : [];
+    const latest = state.snapshots[state.snapshots.length - 1];
+    if (latest) {
+      $('snapDate').value = latest.snapDate;
+      $('propertyVal').value = latest.propertyVal || 0;
+      $('bondsVal').value = latest.bondsVal || 0;
+      $('mortgageDebt').value = latest.mortgageDebt || 0;
+      $('snapNotes').value = latest.notes || '';
+      state.deposits = dedupeDeposits(latest.deposits);
+      state.cards = dedupeCards(latest.cards);
+      state.brokerCash = dedupeBrokerCash(latest.brokerCash);
+      state.equities = dedupeEquities(latest.equities);
+      state.trades = dedupeTrades(latest.trades);
+      state.dividends = dedupeDividends(latest.dividends);
+    } else if ($('snapDate')) {
+      $('snapDate').value = localDateStr();
+    }
+    bindEvents();
+    renderAll();
+
+    if (state.apiUrl) pullFromSheet(true);
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && state.apiUrl) {
+        fetchQuotes(true);
+      }
+    }, AUTO_QUOTE_INTERVAL_MS);
+  } catch (err) {
+    setStatus(`初始化錯誤：${err.message}`);
+  }
+})();
