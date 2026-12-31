@@ -1,8 +1,9 @@
 const SS = SpreadsheetApp.getActiveSpreadsheet();
+const ARCHIVE_ROW_THRESHOLD = 1500;
 
 const HEADERS = {
   Snapshots: ['snapDate','cashTotal','equitiesHkVal','equitiesUsVal','equitiesVal','bondsVal','propertyVal','propertyEquity','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','notes'],
-  Cash_Accounts: ['snapDate','rowId','alias','last4','bucket','ccy','opening','closing','fxRate','amountHkd'],
+  Cash_Accounts: ['snapDate','rowId','alias','last4','bucket','ccy','balance','fxRate','amountHkd'],
   Credit_Cards: ['snapDate','rowId','alias','last4','dueDate','balance'],
   Broker_Cash: ['snapDate','rowId','broker','hkd','usd','usdFx'],
   Equities: ['snapDate','rowId','broker','market','ticker','name','shares','avgCost','price','prevClose','fxRate','marketValueHkd'],
@@ -36,13 +37,13 @@ function doGet(e) {
   if (action === 'stockQuote') return jsonOut(getStockQuote(String(p.market || 'HK').toUpperCase(), String(p.ticker || ''), String(p.date || '')));
   if (action === 'bootstrap') {
     return jsonOut({
-      snapshots: readSheet('Snapshots'),
-      deposits: readSheet('Cash_Accounts'),
-      cards: readSheet('Credit_Cards'),
-      brokerCash: readSheet('Broker_Cash'),
-      equities: readSheet('Equities'),
-      trades: readSheet('Trades'),
-      dividends: readSheet('Dividends')
+      snapshots: readSheetWithArchives('Snapshots'),
+      deposits: readSheetWithArchives('Cash_Accounts'),
+      cards: readSheetWithArchives('Credit_Cards'),
+      brokerCash: readSheetWithArchives('Broker_Cash'),
+      equities: readSheetWithArchives('Equities'),
+      trades: readSheetWithArchives('Trades'),
+      dividends: readSheetWithArchives('Dividends')
     });
   }
   return jsonOut({ error: 'Unknown action' });
@@ -64,8 +65,8 @@ function doPost(e) {
       replaceByDate('Cash_Accounts', HEADERS.Cash_Accounts, d, (body.deposits || []).map(x => {
         const ccy = String(x.ccy || 'HKD').toUpperCase();
         const fx = ccy === 'HKD' ? 1 : Number(x.fxRate || 1);
-        const closing = Number(x.closing ?? x.amount ?? 0);
-        return [d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4), x.bucket || 'HKD_SAV', ccy, Number(x.opening || 0), closing, fx, closing * fx];
+        const bal = Number(x.balance ?? x.closing ?? x.amount ?? 0);
+        return [d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4), x.bucket || 'HKD_SAV', ccy, bal, fx, bal * fx];
       }));
       replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, (body.cards || []).map(x => [d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4), normalizeDateKey(x.dueDate || ''), Number(x.balance || 0)]));
       replaceByDate('Broker_Cash', HEADERS.Broker_Cash, d, (body.brokerCash || []).map(x => [d, x.rowId || '', x.broker || '', Number(x.hkd || 0), Number(x.usd || 0), Number(x.usdFx || 7.78)]));
@@ -77,8 +78,10 @@ function doPost(e) {
       replaceByDate('Trades', HEADERS.Trades, d, (body.trades || []).map(x => [d, x.rowId || '', normalizeDateKey(x.date || d), x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim().toUpperCase(), x.side || 'BUY', Number(x.qty || 0), Number(x.price || 0), Number(x.fee || 0)]));
       replaceByDate('Dividends', HEADERS.Dividends, d, (body.dividends || []).map(x => [d, x.rowId || '', normalizeDateKey(x.date || d), x.broker || '', '@' + String(x.ticker || '').trim().toUpperCase(), x.ccy || 'HKD', Number(x.gross || 0), Number(x.fee || 0)]));
       replaceByDate('Property_Valuations', HEADERS.Property_Valuations, d, [[d, 'MANUAL', Number(snap.propertyVal || 0), Number(snap.propertyVal || 0)]]);
+
+      const archivedName = archiveOldRowsIfNeeded();
       SpreadsheetApp.flush();
-      return jsonOut({ ok: true, snapDate: d });
+      return jsonOut({ ok: true, snapDate: d, archived: archivedName || '' });
     }
 
     if (body.action === 'deleteSnapshot') {
@@ -94,6 +97,53 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+function archiveOldRowsIfNeeded() {
+  const snapSh = SS.getSheetByName('Snapshots');
+  if (!snapSh || snapSh.getLastRow() <= ARCHIVE_ROW_THRESHOLD) return '';
+  const vals = snapSh.getDataRange().getValues();
+  const dates = vals.slice(1).map(r => normalizeDateKey(r[0])).filter(Boolean).sort();
+  if (dates.length <= 12) return '';
+  const cutoffDate = dates[Math.floor(dates.length / 2)];
+  const archiveYear = cutoffDate.slice(0, 4) || 'Archive';
+  let archivedAny = '';
+
+  ['Snapshots', 'Cash_Accounts', 'Credit_Cards', 'Broker_Cash', 'Equities', 'Trades', 'Dividends', 'Property_Valuations'].forEach(name => {
+    const sh = SS.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return;
+    const data = sh.getDataRange().getValues();
+    const hdr = data[0];
+    const kept = [hdr];
+    const older = [];
+    data.slice(1).forEach(r => {
+      const d = normalizeDateKey(r[0]);
+      if (d && d < cutoffDate) older.push(r);
+      else kept.push(r);
+    });
+    if (!older.length) return;
+    const archName = `${name}_Archive_${archiveYear}`;
+    const archSh = ensureSheet(archName, hdr);
+    archSh.getRange(archSh.getLastRow() + 1, 1, older.length, hdr.length).setValues(older);
+    sh.clearContents();
+    sh.getRange(1, 1, kept.length, hdr.length).setValues(kept);
+    archivedAny = archName;
+  });
+  return archivedAny;
+}
+
+function readSheetWithArchives(baseName) {
+  const rows = readSheet(baseName);
+  const sheets = SS.getSheets();
+  sheets.forEach(sh => {
+    const title = sh.getName();
+    if (title.indexOf(baseName + '_Archive_') === 0 && sh.getLastRow() >= 2) {
+      const vals = sh.getDataRange().getValues();
+      const h = vals[0];
+      vals.slice(1).forEach(r => rows.push(Object.fromEntries(h.map((k, i) => [k, formatCellValue(r[i])]))));
+    }
+  });
+  return rows;
 }
 
 function getStockQuote(market, ticker, dateStr) {
