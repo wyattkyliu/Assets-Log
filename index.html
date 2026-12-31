@@ -11,23 +11,12 @@
 <body>
   <header class="app-header">
     <div class="header-left">
-      <button id="drawerToggleBtn" class="secondary" type="button" aria-label="開啟截數快照選單" title="截數快照設定">☰</button>
+      <button id="drawerToggleBtn" class="secondary" type="button" aria-label="切換截數快照選單" title="切換截數快照選單">☰</button>
       <h1>個人資產追蹤</h1>
     </div>
-    <div class="toolbar">
-      <select id="globalModeSelect" title="全局顯示模式">
-        <option value="include_equity">含物業（已償還本金/淨權益）</option>
-        <option value="include_gross">含物業（估值總額）</option>
-        <option value="exclude_property">不含物業（剔除樓價與按揭）</option>
-      </select>
+    <div class="header-left">
       <span id="tzBadge" class="sync-badge"></span>
       <span id="syncBadge" class="sync-badge">待同步</span>
-      <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" style="width:200px" />
-      <button id="globalSaveBtn" type="button">儲存並確認同步</button>
-      <button id="globalDeleteSnapBtn" class="danger" type="button">刪除此快照</button>
-      <button id="syncPullBtn" class="secondary" type="button">讀取雲端</button>
-      <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
-      <button id="printBtn" class="secondary" type="button">列印/PDF</button>
     </div>
   </header>
 
@@ -45,6 +34,36 @@
         <label>備註 / 修正說明 <input type="text" id="snapNotes" placeholder="例如：月底結算、新增定期" /></label>
         <button type="button" class="secondary" id="resetFormBtn">Reset 歸零</button>
       </form>
+
+      <div class="sidebar-section">
+        <h3>顯示與幣種</h3>
+        <label class="form-stack">
+          <span>全局顯示模式</span>
+          <select id="globalModeSelect" title="全局顯示模式">
+            <option value="include_equity">含物業（已償還本金/淨權益）</option>
+            <option value="include_gross">含物業（估值總額）</option>
+            <option value="exclude_property">不含物業（剔除樓價與按揭）</option>
+          </select>
+        </label>
+        <label class="form-stack">
+          <span>股票／圖表顯示幣種</span>
+          <select id="equityDisplayCcy" title="顯示幣種">
+            <option value="DUAL" selected>美股（USD）港股（HKD）</option>
+            <option value="HKD">全部折算 HKD</option>
+            <option value="USD">全部折算 USD</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="sidebar-section">
+        <h3>雲端同步與匯出</h3>
+        <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" />
+        <button id="globalSaveBtn" type="button">儲存並覆蓋同步</button>
+        <button id="globalDeleteSnapBtn" class="danger" type="button">刪除此快照</button>
+        <button id="syncPullBtn" class="secondary" type="button">讀取雲端</button>
+        <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
+        <button id="printBtn" class="secondary" type="button">列印/PDF</button>
+      </div>
     </aside>
 
     <main class="main-col">
@@ -71,7 +90,7 @@
             <canvas id="lineChart" width="660" height="290"></canvas>
             <div class="chart-axis-note">
               <span>X 軸：截數日（由舊至新）</span>
-              <span>Y 軸：淨資產（HK$）</span>
+              <span id="lineYAxisLabel">Y 軸：淨資產（HK$）</span>
             </div>
           </div>
           <div class="card">
@@ -90,7 +109,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>截數日</th><th>存款（含券商）</th><th>港股</th><th>美股(HKD)</th><th>債券</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
+                  <th>截數日</th><th>存款（含券商）</th><th>港股</th><th>美股(USD)</th><th>債券</th><th>物業估值</th><th>按揭</th><th>卡數</th><th>總資產</th><th>總負債</th><th>淨資產</th><th class="no-print">操作</th>
                 </tr>
               </thead>
               <tbody id="historyBody"></tbody>
@@ -118,8 +137,7 @@
                   <th class="sortable" data-sort="bank:last4">尾數(4碼)</th>
                   <th class="sortable" data-sort="bank:bucket">類別</th>
                   <th class="sortable" data-sort="bank:ccy">幣種</th>
-                  <th class="sortable" data-sort="bank:opening">Opening</th>
-                  <th class="sortable" data-sort="bank:closing">Closing</th>
+                  <th class="sortable" data-sort="bank:balance">結餘</th>
                   <th class="sortable" data-sort="bank:fxRate">匯率→HKD</th>
                   <th class="sortable" data-sort="bank:hkdVal">折合 HKD</th>
                   <th>操作</th>
@@ -201,10 +219,9 @@
           <div class="card-head">
             <h2>持倉明細與盈虧（全部合併顯示 · 點擊股票列檢視流水帳）</h2>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-              <select id="equityDisplayCcy" title="顯示幣種">
-                <option value="HKD">顯示幣種：HKD</option>
-                <option value="USD">顯示幣種：USD</option>
-              </select>
+              <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted);">
+                <input type="checkbox" id="showZeroQtyCheckbox" /> 顯示持倉為 0 的股票
+              </label>
               <button type="button" class="secondary" id="fetchQuotesBtn">更新名稱/現價/前收市</button>
               <button type="button" id="addEquityBtn">+ 新增手動持倉</button>
             </div>
@@ -251,7 +268,7 @@
           <h3 style="margin:12px 0 6px; font-size:14px;">股息紀錄與淨股息</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>日期</th><th>戶口</th><th>原幣種</th><th>股息總額</th><th>手續費</th><th id="ledgerDivCol">淨股息（折算）</th></tr></thead>
+              <thead><tr><th>日期</th><th>戶口</th><th>原幣種</th><th>股息總額</th><th>手續費</th><th id="ledgerDivCol">淨股息</th></tr></thead>
               <tbody id="ledgerDividendsBody"></tbody>
             </table>
           </div>
