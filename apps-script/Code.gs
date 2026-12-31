@@ -12,11 +12,19 @@ const HEADERS = {
   _Quotes: ['symbol','targetDate','name','price','prevClose','fxToHkd','updatedAt']
 };
 
-function formatCellValue(val) {
+function normalizeDateKey(val) {
   if (val instanceof Date) {
     const tz = SS.getSpreadsheetTimeZone() || 'Asia/Hong_Kong';
     return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
   }
+  const s = String(val ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : s;
+}
+
+function formatCellValue(val) {
+  if (val instanceof Date) return normalizeDateKey(val);
   const s = String(val ?? '');
   return s.startsWith('@') ? s.slice(1) : val;
 }
@@ -47,8 +55,9 @@ function doPost(e) {
   try {
     if (body.action === 'syncAll') {
       const snap = body.snapshot || {};
-      const d = String(snap.snapDate || '');
+      const d = normalizeDateKey(snap.snapDate || '');
       if (!d) return jsonOut({ error: 'Missing snapDate' });
+      snap.snapDate = d;
       Object.keys(HEADERS).forEach(n => ensureSheet(n, HEADERS[n]));
       upsertRow('Snapshots', HEADERS.Snapshots, snap);
 
@@ -58,24 +67,26 @@ function doPost(e) {
         const closing = Number(x.closing ?? x.amount ?? 0);
         return [d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4), x.bucket || 'HKD_SAV', ccy, Number(x.opening || 0), closing, fx, closing * fx];
       }));
-      replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, (body.cards || []).map(x => [d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4), x.dueDate || '', Number(x.balance || 0)]));
+      replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, (body.cards || []).map(x => [d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4), normalizeDateKey(x.dueDate || ''), Number(x.balance || 0)]));
       replaceByDate('Broker_Cash', HEADERS.Broker_Cash, d, (body.brokerCash || []).map(x => [d, x.rowId || '', x.broker || '', Number(x.hkd || 0), Number(x.usd || 0), Number(x.usdFx || 7.78)]));
       replaceByDate('Equities', HEADERS.Equities, d, (body.equities || []).map(x => {
         const fx = String(x.market || 'HK').toUpperCase() === 'US' ? Number(x.fxRate || 7.78) : 1;
         const sh = Number(x.shares || 0), pr = Number(x.price || 0);
-        return [d, x.rowId || '', x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim(), x.name || '', sh, Number(x.avgCost || 0), pr, Number(x.prevClose || pr), fx, sh * pr * fx];
+        return [d, x.rowId || '', x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim().toUpperCase(), x.name || '', sh, Number(x.avgCost || 0), pr, Number(x.prevClose || pr), fx, sh * pr * fx];
       }));
-      replaceByDate('Trades', HEADERS.Trades, d, (body.trades || []).map(x => [d, x.rowId || '', x.date || d, x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim(), x.side || 'BUY', Number(x.qty || 0), Number(x.price || 0), Number(x.fee || 0)]));
-      replaceByDate('Dividends', HEADERS.Dividends, d, (body.dividends || []).map(x => [d, x.rowId || '', x.date || d, x.broker || '', '@' + String(x.ticker || '').trim(), x.ccy || 'HKD', Number(x.gross || 0), Number(x.fee || 0)]));
+      replaceByDate('Trades', HEADERS.Trades, d, (body.trades || []).map(x => [d, x.rowId || '', normalizeDateKey(x.date || d), x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim().toUpperCase(), x.side || 'BUY', Number(x.qty || 0), Number(x.price || 0), Number(x.fee || 0)]));
+      replaceByDate('Dividends', HEADERS.Dividends, d, (body.dividends || []).map(x => [d, x.rowId || '', normalizeDateKey(x.date || d), x.broker || '', '@' + String(x.ticker || '').trim().toUpperCase(), x.ccy || 'HKD', Number(x.gross || 0), Number(x.fee || 0)]));
       replaceByDate('Property_Valuations', HEADERS.Property_Valuations, d, [[d, 'MANUAL', Number(snap.propertyVal || 0), Number(snap.propertyVal || 0)]]);
+      SpreadsheetApp.flush();
       return jsonOut({ ok: true, snapDate: d });
     }
 
     if (body.action === 'deleteSnapshot') {
-      const d = String(body.snapDate || '');
+      const d = normalizeDateKey(body.snapDate || '');
       if (!d) return jsonOut({ error: 'Missing snapDate' });
       ['Snapshots', 'Cash_Accounts', 'Credit_Cards', 'Broker_Cash', 'Equities', 'Trades', 'Dividends', 'Property_Valuations']
         .forEach(name => replaceByDate(name, HEADERS[name], d, []));
+      SpreadsheetApp.flush();
       return jsonOut({ ok: true, deleted: d });
     }
 
@@ -168,9 +179,10 @@ function readSheet(name) {
 function upsertRow(name, headers, obj) {
   const sh = SS.getSheetByName(name);
   const vals = sh.getDataRange().getValues();
+  const targetKey = normalizeDateKey(obj[headers[0]]);
   const row = headers.map(k => obj[k] ?? '');
   for (let i = 1; i < vals.length; i++) {
-    if (String(formatCellValue(vals[i][0])) === String(obj[headers[0]])) {
+    if (normalizeDateKey(vals[i][0]) === targetKey) {
       sh.getRange(i + 1, 1, 1, row.length).setValues([row]);
       return;
     }
@@ -181,9 +193,10 @@ function upsertRow(name, headers, obj) {
 function replaceByDate(name, headers, dateStr, rows) {
   const sh = ensureSheet(name, headers);
   const vals = sh.getDataRange().getValues();
+  const targetKey = normalizeDateKey(dateStr);
   const kept = [headers];
   for (let i = 1; i < vals.length; i++) {
-    if (String(formatCellValue(vals[i][0])) !== String(dateStr)) kept.push(vals[i]);
+    if (normalizeDateKey(vals[i][0]) !== targetKey) kept.push(vals[i]);
   }
   rows.forEach(r => kept.push(r));
   sh.clearContents();
