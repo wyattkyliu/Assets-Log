@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'hk_wealth_snapshots_v10';
+  const STORAGE_KEY = 'hk_wealth_snapshots_v11';
   const API_URL_KEY = 'hk_wealth_api_url_v1';
   const COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#f59e0b', '#6366f1', '#14b8a6'];
   const FX_CURRENCIES = ['HKD', 'USD', 'CNY', 'JPY', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'CHF', 'NZD'];
@@ -45,7 +45,8 @@
     bankFilter: '',
     cardFilter: '',
     brokerFilter: '',
-    equityDisplayCcy: 'HKD',
+    equityDisplayCcy: 'DUAL',
+    showZeroQty: false,
     selectedLedgerKey: null,
     sortState: { bank: { key: '', dir: 1 }, card: { key: '', dir: 1 }, eq: { key: '', dir: 1 } },
     dragInfo: null,
@@ -118,8 +119,7 @@
   }
 
   const dedupeDeposits = arr => dedupeByKey(arr, d => d.rowId ? `id:${d.rowId}` : `d:${d.alias || ''}|${last4Only(d.last4)}|${d.bucket || ''}|${String(d.ccy || 'HKD').toUpperCase()}`);
-  const dedupeCards = arr => dedupeByKey(arr, c => dOrCKey(c));
-  function dOrCKey(c) { return c.rowId ? `id:${c.rowId}` : `c:${c.alias || ''}|${last4Only(c.last4)}`; }
+  const dedupeCards = arr => dedupeByKey(arr, c => c.rowId ? `id:${c.rowId}` : `c:${c.alias || ''}|${last4Only(c.last4)}`);
   const dedupeBrokerCash = arr => dedupeByKey(arr, b => b.rowId ? `id:${b.rowId}` : `b:${b.broker || ''}`);
   const dedupeEquities = arr => dedupeByKey(arr, e => e.rowId ? `id:${e.rowId}` : `e:${e.broker || ''}|${String(e.market || 'HK').toUpperCase()}|${String(e.ticker || '').trim()}`);
   const dedupeTrades = arr => dedupeByKey(arr, t => t.rowId ? `id:${t.rowId}` : `t:${normalizeDateStr(t.date)}|${t.broker || ''}|${String(t.market || 'HK').toUpperCase()}|${String(t.ticker || '').trim()}|${t.side || 'BUY'}|${Number(t.qty || 0)}|${Number(t.price || 0)}|${Number(t.fee || 0)}`);
@@ -136,10 +136,16 @@
     const f = String(fromCcy || 'HKD').toUpperCase();
     const t = String(toCcy || 'HKD').toUpperCase();
     const rate = Number(usdToHkd) || 7.78;
-    if (f === t) return Number(amount || 0);
+    if (f === t || t === 'DUAL') return Number(amount || 0);
     if (f === 'USD' && t === 'HKD') return Number(amount || 0) * rate;
     if (f === 'HKD' && t === 'USD') return Number(amount || 0) / rate;
     return Number(amount || 0);
+  }
+
+  function formatDualOrConverted(amountNative, nativeCcy, usdFx) {
+    const mode = state.equityDisplayCcy;
+    if (mode === 'DUAL') return fmtCcy(amountNative, nativeCcy);
+    return fmtCcy(convertAmount(amountNative, nativeCcy, mode, usdFx), mode);
   }
 
   function computeTradeLedger(trades = []) {
@@ -186,7 +192,6 @@
     return map;
   }
 
-  // 合併顯示全部持倉；依 1.B 規則：買賣衍生持倉若已無剩餘數量（或買賣紀錄被移除）則自動移除，純手動新增保留
   function getMergedEquities(manualEquities, trades) {
     const { pos, hasAnyTrade } = computeTradeLedger(trades);
     const manualMap = new Map();
@@ -201,7 +206,6 @@
     const seen = new Set();
 
     Object.entries(pos).forEach(([key, p]) => {
-      if (p.qty <= 0) return;
       seen.add(key);
       const man = manualMap.get(key);
       out.push({
@@ -230,7 +234,7 @@
 
   function computeSnapshot(raw) {
     const snapDate = normalizeDateStr(raw.snapDate) || localDateStr();
-    const deposits = dedupeDeposits(raw.deposits || []);
+    const deposits = dedupeDeposits((raw.deposits || []).map(d => ({ ...d, balance: Number(d.balance ?? d.closing ?? d.amount ?? 0) })));
     const cards = dedupeCards((raw.cards || []).map(c => ({ ...c, dueDate: normalizeDateStr(c.dueDate) })));
     const brokerCash = dedupeBrokerCash(raw.brokerCash || []);
     const equities = dedupeEquities((raw.equities || []).map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase() })));
@@ -241,7 +245,7 @@
     deposits.forEach(d => {
       const ccy = String(d.ccy || 'HKD').toUpperCase();
       const rate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
-      const hkd = Number(d.closing ?? d.amount ?? 0) * rate;
+      const hkd = Number(d.balance || 0) * rate;
       if (d.bucket === 'HKD_TD') buckets.hkdTd += hkd;
       else if (d.bucket === 'FX_SAV') buckets.fxSav += hkd;
       else if (d.bucket === 'FX_TD') buckets.fxTd += hkd;
@@ -291,7 +295,7 @@
     if (!tip) return;
     tip.innerHTML = html;
     tip.style.display = 'block';
-    tip.style.left = Math.min(window.innerWidth - 220, e.clientX + 12) + 'px';
+    tip.style.left = Math.min(window.innerWidth - 240, e.clientX + 12) + 'px';
     tip.style.top = Math.min(window.innerHeight - 80, e.clientY + 12) + 'px';
   }
   function hideChartTooltip() {
@@ -299,28 +303,28 @@
     if (tip) tip.style.display = 'none';
   }
 
-  function drawPie(canvasId, legendId, items, formatter = fmtHkd) {
+  function drawPie(canvasId, legendId, entries, formatter) {
     const canvas = $(canvasId);
     const legend = $(legendId);
     if (!canvas || !legend) return;
-    const active = items.filter(([, v]) => Number(v) > 0);
-    const total = active.reduce((s, [, v]) => s + Number(v), 0);
+    const active = entries.filter(x => Number(x.hkdValue || 0) > 0);
+    const totalHkd = active.reduce((s, x) => s + Number(x.hkdValue || 0), 0);
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const cx = canvas.width / 2, cy = canvas.height / 2, r = Math.min(cx, cy) - 16;
     let start = -Math.PI / 2;
     const regions = [];
-    active.forEach(([label, v], i) => {
-      const ang = (v / (total || 1)) * Math.PI * 2;
+    active.forEach((item, i) => {
+      const ang = (item.hkdValue / (totalHkd || 1)) * Math.PI * 2;
       const end = start + ang;
       ctx.fillStyle = COLORS[i % COLORS.length];
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, r, start, end); ctx.closePath(); ctx.fill();
-      regions.push({ label, value: Number(v), pct: total ? (v / total) * 100 : 0, start, end, fmt: formatter });
+      regions.push({ ...item, pct: totalHkd ? (item.hkdValue / totalHkd) * 100 : 0, start, end, fmt: formatter });
       start = end;
     });
     state.pieRegions.set(canvasId, { cx, cy, r, regions });
     legend.innerHTML = active.length
-      ? active.map(([l, v], i) => `<span class="legend-item"><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${l}: ${formatter(v)} (${total ? ((v/total)*100).toFixed(1) : '0.0'}%)</span>`).join('')
+      ? active.map((item, i) => `<span class="legend-item"><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${item.label}: ${formatter(item)} (${totalHkd ? ((item.hkdValue / totalHkd) * 100).toFixed(1) : '0.0'}%)</span>`).join('')
       : '<span class="kpi-label">暫無資料</span>';
   }
 
@@ -359,14 +363,14 @@
     list = applySort(list, state.sortState.bank, (d, k) => {
       const ccy = String(d.ccy || 'HKD').toUpperCase();
       const rate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
-      if (k === 'hkdVal') return Number(d.closing ?? d.amount ?? 0) * rate;
-      if (['opening','closing','fxRate'].includes(k)) return Number(d[k] || 0);
+      if (k === 'hkdVal') return Number(d.balance || 0) * rate;
+      if (['balance','fxRate'].includes(k)) return Number(d[k] || 0);
       return d[k] || '';
     });
     el.innerHTML = list.map(d => {
       const ccy = String(d.ccy || 'HKD').toUpperCase();
       const rate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
-      const closing = Number(d.closing ?? d.amount ?? 0);
+      const bal = Number(d.balance || 0);
       return `
         <tr draggable="true" data-drag-kind="d" data-row-id="${d.rowId}">
           <td class="drag-handle" title="拖曳排序">⋮⋮</td>
@@ -379,10 +383,9 @@
             <option value="FX_TD" ${d.bucket==='FX_TD'?'selected':''}>外幣定期</option>
           </select></td>
           <td><select data-kind="d" data-id="${d.rowId}" data-f="ccy">${FX_CURRENCIES.map(c => `<option value="${c}" ${ccy===c?'selected':''}>${c}</option>`).join('')}</select></td>
-          <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${d.opening ?? 0}" data-kind="d" data-id="${d.rowId}" data-f="opening" /></td>
-          <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${closing}" data-kind="d" data-id="${d.rowId}" data-f="closing" /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:110px" value="${bal}" data-kind="d" data-id="${d.rowId}" data-f="balance" /></td>
           <td><input type="number" step="0.0001" inputmode="decimal" style="width:88px" value="${rate}" data-kind="d" data-id="${d.rowId}" data-f="fxRate" /></td>
-          <td data-calc="d-hkd-${d.rowId}">${fmtHkd(closing * rate)}</td>
+          <td data-calc="d-hkd-${d.rowId}">${fmtHkd(bal * rate)}</td>
           <td><button type="button" class="secondary" data-del="d:${d.rowId}">移除</button></td>
         </tr>
       `;
@@ -431,33 +434,34 @@
     const tradeRows = entries[state.selectedLedgerKey] || [];
     const divRows = dedupeDividends(state.dividends).filter(d => String(d.ticker || '').trim().toUpperCase().replace(/\.HK$/i, '') === ticker);
 
-    const realizedTradeDisp = convertAmount(realized[state.selectedLedgerKey] || 0, nativeCcy, dispCcy, usdFx);
+    const realizedTradeDisp = dispCcy === 'DUAL' ? (realized[state.selectedLedgerKey] || 0) : convertAmount(realized[state.selectedLedgerKey] || 0, nativeCcy, dispCcy, usdFx);
     const divDispTotal = divRows.reduce((s, d) => {
       const netNative = Number(d.gross || 0) - Number(d.fee || 0);
-      return s + convertAmount(netNative, d.ccy || 'HKD', dispCcy, usdFx);
+      return s + (dispCcy === 'DUAL' ? netNative : convertAmount(netNative, d.ccy || 'HKD', dispCcy, usdFx));
     }, 0);
+    const sumLabelCcy = dispCcy === 'DUAL' ? nativeCcy : dispCcy;
 
-    $('stockLedgerTitle').textContent = `${ticker} (${market}) ${eq.name || state.quoteNames[ticker] || ''} — 盈虧流水帳（${dispCcy}）`;
-    $('ledgerRealizedCol').textContent = `已實現價差 (${dispCcy})`;
-    $('ledgerDivCol').textContent = `淨股息 (${dispCcy})`;
+    $('stockLedgerTitle').textContent = `${ticker} (${market}) ${eq.name || state.quoteNames[ticker] || ''} — 盈虧流水帳（${sumLabelCcy}）`;
+    $('ledgerRealizedCol').textContent = `已實現價差 (${sumLabelCcy})`;
+    $('ledgerDivCol').textContent = `淨股息 (${sumLabelCcy})`;
     $('stockLedgerSummary').innerHTML = [
-      ['已實現買賣價差', fmtCcy(realizedTradeDisp, dispCcy), realizedTradeDisp >= 0 ? 'pos' : 'neg'],
-      ['累計淨股息', fmtCcy(divDispTotal, dispCcy), 'pos'],
-      ['合計已實現盈虧', fmtCcy(realizedTradeDisp + divDispTotal, dispCcy), (realizedTradeDisp + divDispTotal) >= 0 ? 'pos' : 'neg']
+      ['已實現買賣價差', fmtCcy(realizedTradeDisp, sumLabelCcy), realizedTradeDisp >= 0 ? 'pos' : 'neg'],
+      ['累計淨股息', fmtCcy(divDispTotal, sumLabelCcy), 'pos'],
+      ['合計已實現盈虧', fmtCcy(realizedTradeDisp + divDispTotal, sumLabelCcy), (realizedTradeDisp + divDispTotal) >= 0 ? 'pos' : 'neg']
     ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
 
     $('ledgerTradesBody').innerHTML = tradeRows.length
       ? tradeRows.map(t => {
-          const rDisp = convertAmount(t.tradeRealized, nativeCcy, dispCcy, usdFx);
-          return `<tr><td>${t.date}</td><td>${t.broker || ''}</td><td>${t.side}</td><td>${t.qty}</td><td>${fmtNum(t.price)}</td><td>${fmtNum(t.fee)}</td><td class="${rDisp>=0?'pos':'neg'}">${t.side === 'SELL' ? fmtCcy(rDisp, dispCcy) : '—'}</td></tr>`;
+          const rDisp = dispCcy === 'DUAL' ? t.tradeRealized : convertAmount(t.tradeRealized, nativeCcy, dispCcy, usdFx);
+          return `<tr><td>${t.date}</td><td>${t.broker || ''}</td><td>${t.side}</td><td>${t.qty}</td><td>${fmtNum(t.price)}</td><td>${fmtNum(t.fee)}</td><td class="${rDisp>=0?'pos':'neg'}">${t.side === 'SELL' ? fmtCcy(rDisp, sumLabelCcy) : '—'}</td></tr>`;
         }).join('')
       : '<tr><td colspan="7" class="kpi-label">尚無買賣紀錄</td></tr>';
 
     $('ledgerDividendsBody').innerHTML = divRows.length
       ? divRows.map(d => {
           const netNative = Number(d.gross || 0) - Number(d.fee || 0);
-          const netDisp = convertAmount(netNative, d.ccy || 'HKD', dispCcy, usdFx);
-          return `<tr><td>${normalizeDateStr(d.date)}</td><td>${d.broker || ''}</td><td>${d.ccy || 'HKD'}</td><td>${fmtNum(d.gross)}</td><td>${fmtNum(d.fee)}</td><td class="pos">${fmtCcy(netDisp, dispCcy)}</td></tr>`;
+          const netDisp = dispCcy === 'DUAL' ? netNative : convertAmount(netNative, d.ccy || 'HKD', dispCcy, usdFx);
+          return `<tr><td>${normalizeDateStr(d.date)}</td><td>${d.broker || ''}</td><td>${d.ccy || 'HKD'}</td><td>${fmtNum(d.gross)}</td><td>${fmtNum(d.fee)}</td><td class="pos">${fmtCcy(netDisp, sumLabelCcy)}</td></tr>`;
         }).join('')
       : '<tr><td colspan="6" class="kpi-label">尚無派息紀錄</td></tr>';
 
@@ -486,7 +490,9 @@
     const divHkdByTicker = computeDividendByTickerHkd(state.dividends, eqFxMap, avgUsdFx);
 
     let hkTotalHkd = 0, usTotalUsd = 0, usTotalHkd = 0;
-    const rawFiltered = mergedEq.filter(e => !state.brokerFilter || e.broker === state.brokerFilter);
+    const rawFiltered = mergedEq
+      .filter(e => !state.brokerFilter || e.broker === state.brokerFilter)
+      .filter(e => state.showZeroQty || Number(e.shares || 0) !== 0);
 
     const enriched = rawFiltered.map(e => {
       const market = String(e.market || 'HK').toUpperCase();
@@ -499,16 +505,20 @@
       const mvHkd = convertAmount(nativeMv, nativeCcy, 'HKD', fx);
       if (isUs) { usTotalUsd += nativeMv; usTotalHkd += mvHkd; } else { hkTotalHkd += mvHkd; }
 
-      const posPnlDisp = convertAmount((price - avgCost) * shares, nativeCcy, dispCcy, fx);
-      const unrealizedDisp = posPnlDisp;
-      const tradeRealDisp = convertAmount(realized[`${market}:${ticker}`] || 0, nativeCcy, dispCcy, fx);
-      const divDisp = convertAmount(divHkdByTicker[ticker] || 0, 'HKD', dispCcy, fx);
-      const realizedDisp = tradeRealDisp + divDisp;
-      const todayPnlDisp = convertAmount((price - prevClose) * shares, nativeCcy, dispCcy, fx);
-      const mvDisp = convertAmount(nativeMv, nativeCcy, dispCcy, fx);
-      const priceDisp = convertAmount(price, nativeCcy, dispCcy, fx);
-      const costDisp = convertAmount(avgCost, nativeCcy, dispCcy, fx);
-      return { ...e, market, isUs, nativeCcy, fx, ticker, shares, price, avgCost, mvHkd, mvDisp, priceDisp, costDisp, posPnlDisp, unrealizedDisp, realizedDisp, todayPnlDisp };
+      const posPnlNative = (price - avgCost) * shares;
+      const tradeRealNative = realized[`${market}:${ticker}`] || 0;
+      const divHkd = divHkdByTicker[ticker] || 0;
+      const todayPnlNative = (price - prevClose) * shares;
+
+      const mvDisp = dispCcy === 'DUAL' ? nativeMv : convertAmount(nativeMv, nativeCcy, dispCcy, fx);
+      const posPnlDisp = dispCcy === 'DUAL' ? posPnlNative : convertAmount(posPnlNative, nativeCcy, dispCcy, fx);
+      const realizedDisp = dispCcy === 'DUAL'
+        ? (tradeRealNative + convertAmount(divHkd, 'HKD', nativeCcy, fx))
+        : (convertAmount(tradeRealNative, nativeCcy, dispCcy, fx) + convertAmount(divHkd, 'HKD', dispCcy, fx));
+      const todayPnlDisp = dispCcy === 'DUAL' ? todayPnlNative : convertAmount(todayPnlNative, nativeCcy, dispCcy, fx);
+      const rowFmtCcy = dispCcy === 'DUAL' ? nativeCcy : dispCcy;
+
+      return { ...e, market, isUs, nativeCcy, rowFmtCcy, fx, ticker, shares, price, avgCost, mvHkd, nativeMv, mvDisp, posPnlDisp, unrealizedDisp: posPnlDisp, realizedDisp, todayPnlDisp };
     });
 
     const totalMvHkd = hkTotalHkd + usTotalHkd;
@@ -519,17 +529,38 @@
       return e[k] || '';
     });
 
-    const totalMvDisp = convertAmount(totalMvHkd, 'HKD', dispCcy, avgUsdFx);
     if ($('equitySummaryGrid')) {
+      const totalCard = dispCcy === 'DUAL'
+        ? `${fmtHkd(hkTotalHkd)} / ${fmtUsd(usTotalUsd)}`
+        : fmtCcy(convertAmount(totalMvHkd, 'HKD', dispCcy, avgUsdFx), dispCcy);
       $('equitySummaryGrid').innerHTML = [
         ['港股總市值 (HKD)', fmtHkd(hkTotalHkd), ''],
         ['美股總市值 (USD)', fmtUsd(usTotalUsd), ''],
-        [`股票總市值 (${dispCcy})`, fmtCcy(totalMvDisp, dispCcy), 'pos']
+        [`股票總市值 (${dispCcy === 'DUAL' ? 'HKD+USD' : dispCcy})`, totalCard, 'pos']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
 
-    drawPie('stockMarketPie', 'stockMarketLegend', [['港股 (HKD)', hkTotalHkd], ['美股 (HKD折算)', usTotalHkd]], fmtHkd);
-    drawPie('stockHoldingsPie', 'stockHoldingsLegend', sortedEq.map(e => [`${e.ticker} (${e.market})`, e.mvHkd]), fmtHkd);
+    drawPie(
+      'stockMarketPie',
+      'stockMarketLegend',
+      [
+        { label: '港股', hkdValue: hkTotalHkd, dualText: fmtHkd(hkTotalHkd), convertedValue: convertAmount(hkTotalHkd, 'HKD', dispCcy, avgUsdFx) },
+        { label: '美股', hkdValue: usTotalHkd, dualText: `${fmtUsd(usTotalUsd)} (${fmtHkd(usTotalHkd)})`, convertedValue: convertAmount(usTotalHkd, 'HKD', dispCcy, avgUsdFx) }
+      ],
+      it => dispCcy === 'DUAL' ? it.dualText : fmtCcy(it.convertedValue, dispCcy)
+    );
+
+    drawPie(
+      'stockHoldingsPie',
+      'stockHoldingsLegend',
+      sortedEq.map(e => ({
+        label: `${e.ticker} (${e.market})`,
+        hkdValue: e.mvHkd,
+        dualText: `${fmtCcy(e.nativeMv, e.nativeCcy)}${e.isUs ? ` (${fmtHkd(e.mvHkd)})` : ''}`,
+        convertedValue: convertAmount(e.mvHkd, 'HKD', dispCcy, avgUsdFx)
+      })),
+      it => dispCcy === 'DUAL' ? it.dualText : fmtCcy(it.convertedValue, dispCcy)
+    );
 
     $('equityRowsBody').innerHTML = sortedEq.map(e => {
       const isTradeDerived = e._origin === 'trade';
@@ -542,12 +573,12 @@
           <td><input type="text" list="brokerDatalist" style="width:82px" value="${e.broker || ''}" data-kind="e" data-id="${e.rowId}" data-f="broker" /></td>
           <td><select data-kind="e" data-id="${e.rowId}" data-f="market" ${readonlyAttr ? 'disabled' : ''}><option value="HK" ${!e.isUs?'selected':''}>HK</option><option value="US" ${e.isUs?'selected':''}>US</option></select></td>
           <td>${e.nativeCcy}</td>
-          <td>${fmtCcy(e.mvDisp, dispCcy)} / <input type="number" step="0.0001" inputmode="decimal" style="width:68px" value="${e.shares}" data-kind="e" data-id="${e.rowId}" data-f="shares" ${readonlyAttr} /></td>
-          <td>${fmtNum(e.priceDisp)} / ${fmtNum(e.costDisp)} <input type="number" step="0.01" inputmode="decimal" style="width:64px" value="${e.price}" data-kind="e" data-id="${e.rowId}" data-f="price" title="原幣現價" /></td>
-          <td class="${e.posPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.posPnlDisp, dispCcy)}</td>
-          <td class="${e.unrealizedDisp>=0?'pos':'neg'}">${fmtCcy(e.unrealizedDisp, dispCcy)}</td>
-          <td class="${e.realizedDisp>=0?'pos':'neg'}">${fmtCcy(e.realizedDisp, dispCcy)}</td>
-          <td class="${e.todayPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.todayPnlDisp, dispCcy)}</td>
+          <td>${fmtCcy(e.mvDisp, e.rowFmtCcy)} / <input type="number" step="0.0001" inputmode="decimal" style="width:68px" value="${e.shares}" data-kind="e" data-id="${e.rowId}" data-f="shares" ${readonlyAttr} /></td>
+          <td>${fmtNum(e.price)} / ${fmtNum(e.avgCost)} <input type="number" step="0.01" inputmode="decimal" style="width:64px" value="${e.price}" data-kind="e" data-id="${e.rowId}" data-f="price" title="原幣現價" /></td>
+          <td class="${e.posPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.posPnlDisp, e.rowFmtCcy)}</td>
+          <td class="${e.unrealizedDisp>=0?'pos':'neg'}">${fmtCcy(e.unrealizedDisp, e.rowFmtCcy)}</td>
+          <td class="${e.realizedDisp>=0?'pos':'neg'}">${fmtCcy(e.realizedDisp, e.rowFmtCcy)}</td>
+          <td class="${e.todayPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.todayPnlDisp, e.rowFmtCcy)}</td>
           <td>${e.pct.toFixed(1)}%</td>
           <td>${isTradeDerived ? '<span class="kpi-label">買賣連動</span>' : `<button type="button" class="secondary" data-del="e:${e.rowId}">移除</button>`}</td>
         </tr>
@@ -599,8 +630,13 @@
 
   function renderOverview() {
     const mode = $('globalModeSelect')?.value || 'include_equity';
+    const dispCcy = state.equityDisplayCcy;
+    const usdFx = getDefaultUsdFx();
+    const overviewCcy = dispCcy === 'USD' ? 'USD' : 'HKD';
+
     if ($('lineModeLabel')) $('lineModeLabel').textContent = MODE_LABELS[mode];
     if ($('pieModeLabel')) $('pieModeLabel').textContent = MODE_LABELS[mode];
+    if ($('lineYAxisLabel')) $('lineYAxisLabel').textContent = `Y 軸：淨資產（${overviewCcy}）`;
 
     const latest = state.snapshots[state.snapshots.length - 1] || computeSnapshot({ snapDate: $('snapDate')?.value || localDateStr() });
     const prev = state.snapshots.length > 1 ? state.snapshots[state.snapshots.length - 2] : null;
@@ -609,15 +645,16 @@
     const growth = pm && pm.netWorth !== 0 ? (((lm.netWorth - pm.netWorth) / Math.abs(pm.netWorth)) * 100).toFixed(2) + '%' : '—';
 
     if ($('kpiGrid')) {
+      const stockKpi = dispCcy === 'DUAL' ? `${fmtHkd(latest.equitiesHkVal)} / ${fmtUsd(latest.equitiesUsValUsd)}` : fmtCcy(convertAmount(latest.equitiesVal, 'HKD', overviewCcy, usdFx), overviewCcy);
       $('kpiGrid').innerHTML = [
-        ['最新淨資產', fmtHkd(lm.netWorth), lm.netWorth >= 0 ? 'pos' : 'neg'],
-        ['總資產', fmtHkd(lm.totalAssets), ''],
-        ['總負債', fmtHkd(lm.totalLiabilities), 'neg'],
+        ['最新淨資產', fmtCcy(convertAmount(lm.netWorth, 'HKD', overviewCcy, usdFx), overviewCcy), lm.netWorth >= 0 ? 'pos' : 'neg'],
+        ['總資產', fmtCcy(convertAmount(lm.totalAssets, 'HKD', overviewCcy, usdFx), overviewCcy), ''],
+        ['總負債', fmtCcy(convertAmount(lm.totalLiabilities, 'HKD', overviewCcy, usdFx), overviewCcy), 'neg'],
         ['按月增長', growth, ''],
-        ['股票現值（HK+US）', fmtHkd(latest.equitiesVal), ''],
-        ['港股 / 美股現值', `${fmtHkd(latest.equitiesHkVal)} / ${fmtHkd(latest.equitiesUsVal)}`, ''],
-        ['物業估值', fmtHkd(latest.propertyVal), ''],
-        ['債券資產', fmtHkd(latest.bondsVal), '']
+        ['股票現值（HK+US）', stockKpi, ''],
+        ['港股 / 美股現值', `${fmtHkd(latest.equitiesHkVal)} / ${fmtUsd(latest.equitiesUsValUsd)}`, ''],
+        ['物業估值', fmtCcy(convertAmount(latest.propertyVal, 'HKD', overviewCcy, usdFx), overviewCcy), ''],
+        ['債券資產', fmtCcy(convertAmount(latest.bondsVal, 'HKD', overviewCcy, usdFx), overviewCcy), '']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
 
@@ -626,17 +663,17 @@
       const lctx = lc.getContext('2d');
       lctx.clearRect(0, 0, lc.width, lc.height);
       if (state.snapshots.length) {
-        const padL = 68, padR = 20, padT = 18, padB = 34;
+        const padL = 74, padR = 20, padT = 18, padB = 34;
         const w = lc.width - padL - padR, h = lc.height - padT - padB;
-        const vals = state.snapshots.map(s => getModeMetrics(s, mode).netWorth);
+        const vals = state.snapshots.map(s => convertAmount(getModeMetrics(s, mode).netWorth, 'HKD', overviewCcy, usdFx));
         const min = Math.min(...vals, 0), max = Math.max(...vals, 1), span = max - min || 1;
         lctx.strokeStyle = '#64748b';
         lctx.beginPath(); lctx.moveTo(padL, padT); lctx.lineTo(padL, padT + h); lctx.lineTo(padL + w, padT + h); lctx.stroke();
 
         lctx.fillStyle = '#475569';
         lctx.font = '11px sans-serif';
-        lctx.fillText(fmtHkd(max), 4, padT + 10);
-        lctx.fillText(fmtHkd(min), 4, padT + h);
+        lctx.fillText(fmtCcy(max, overviewCcy), 4, padT + 10);
+        lctx.fillText(fmtCcy(min, overviewCcy), 4, padT + h);
         lctx.fillText(normalizeDateStr(state.snapshots[0].snapDate), padL, lc.height - 8);
         if (state.snapshots.length > 1) {
           const lastLbl = normalizeDateStr(state.snapshots[state.snapshots.length - 1].snapDate);
@@ -645,7 +682,7 @@
 
         lctx.strokeStyle = '#2563eb'; lctx.lineWidth = 2.5; lctx.beginPath();
         state.snapshots.forEach((s, i) => {
-          const v = getModeMetrics(s, mode).netWorth;
+          const v = convertAmount(getModeMetrics(s, mode).netWorth, 'HKD', overviewCcy, usdFx);
           const x = padL + (state.snapshots.length === 1 ? w / 2 : (i / (state.snapshots.length - 1)) * w);
           const y = padT + h - ((v - min) / span) * h;
           if (i === 0) lctx.moveTo(x, y); else lctx.lineTo(x, y);
@@ -654,12 +691,21 @@
       }
     }
 
-    const items = [
-      ['港元活期', latest.hkdSav], ['港元定期', latest.hkdTd], ['外幣活期', latest.fxSav], ['外幣定期', latest.fxTd],
-      ['券商現金(HKD折算)', latest.brokerCashHkd], ['港股', latest.equitiesHkVal], ['美股(HKD)', latest.equitiesUsVal], ['債券', latest.bondsVal]
+    const pieItems = [
+      { label: '港元活期', hkdValue: latest.hkdSav, dualText: fmtHkd(latest.hkdSav) },
+      { label: '港元定期', hkdValue: latest.hkdTd, dualText: fmtHkd(latest.hkdTd) },
+      { label: '外幣活期', hkdValue: latest.fxSav, dualText: fmtHkd(latest.fxSav) },
+      { label: '外幣定期', hkdValue: latest.fxTd, dualText: fmtHkd(latest.fxTd) },
+      { label: '券商現金', hkdValue: latest.brokerCashHkd, dualText: fmtHkd(latest.brokerCashHkd) },
+      { label: '港股', hkdValue: latest.equitiesHkVal, dualText: fmtHkd(latest.equitiesHkVal) },
+      { label: '美股', hkdValue: latest.equitiesUsVal, dualText: `${fmtUsd(latest.equitiesUsValUsd)} (${fmtHkd(latest.equitiesUsVal)})` },
+      { label: '債券', hkdValue: latest.bondsVal, dualText: fmtHkd(latest.bondsVal) }
     ];
-    if (mode !== 'exclude_property') items.push(['物業', mode === 'include_gross' ? latest.propertyVal : latest.propertyEquity]);
-    drawPie('pieChart', 'pieLegend', items, fmtHkd);
+    if (mode !== 'exclude_property') {
+      const pv = mode === 'include_gross' ? latest.propertyVal : latest.propertyEquity;
+      pieItems.push({ label: '物業', hkdValue: pv, dualText: fmtHkd(pv) });
+    }
+    drawPie('pieChart', 'pieLegend', pieItems, it => dispCcy === 'DUAL' ? it.dualText : fmtCcy(convertAmount(it.hkdValue, 'HKD', overviewCcy, usdFx), overviewCcy));
 
     if ($('snapshotPicker')) {
       $('snapshotPicker').innerHTML = '<option value="">選擇快照載入...</option>' + state.snapshots.map(s => `<option value="${normalizeDateStr(s.snapDate)}">${normalizeDateStr(s.snapDate)}</option>`).join('');
@@ -668,7 +714,7 @@
       $('historyBody').innerHTML = [...state.snapshots].reverse().map(s => {
         const dStr = normalizeDateStr(s.snapDate);
         const m = getModeMetrics(s, mode);
-        return `<tr><td>${dStr}</td><td>${fmtHkd(s.cashTotal)}</td><td>${fmtHkd(s.equitiesHkVal)}</td><td>${fmtHkd(s.equitiesUsVal)}</td><td>${fmtHkd(s.bondsVal)}</td><td>${fmtHkd(s.propertyVal)}</td><td>${fmtHkd(s.mortgageDebt)}</td><td>${fmtHkd(s.cardDebt)}</td><td>${fmtHkd(m.totalAssets)}</td><td>${fmtHkd(m.totalLiabilities)}</td><td><strong>${fmtHkd(m.netWorth)}</strong></td><td class="no-print"><button type="button" class="secondary" data-load="${dStr}">編輯</button> <button type="button" class="danger" data-del-snap="${dStr}">刪除</button></td></tr>`;
+        return `<tr><td>${dStr}</td><td>${fmtHkd(s.cashTotal)}</td><td>${fmtHkd(s.equitiesHkVal)}</td><td>${fmtUsd(s.equitiesUsValUsd)}</td><td>${fmtHkd(s.bondsVal)}</td><td>${fmtHkd(s.propertyVal)}</td><td>${fmtHkd(s.mortgageDebt)}</td><td>${fmtHkd(s.cardDebt)}</td><td>${fmtHkd(m.totalAssets)}</td><td>${fmtHkd(m.totalLiabilities)}</td><td><strong>${fmtHkd(m.netWorth)}</strong></td><td class="no-print"><button type="button" class="secondary" data-load="${dStr}">編輯</button> <button type="button" class="danger" data-del-snap="${dStr}">刪除</button></td></tr>`;
       }).join('');
     }
   }
@@ -690,7 +736,7 @@
       bondsVal: Number($('bondsVal')?.value || 0),
       mortgageDebt: Number($('mortgageDebt')?.value || 0),
       notes: ($('snapNotes')?.value || '').trim(),
-      deposits: dedupeDeposits(state.deposits.map(d => ({ ...d, amount: Number(d.closing ?? d.amount ?? 0), closing: Number(d.closing ?? d.amount ?? 0) }))),
+      deposits: dedupeDeposits(state.deposits.map(d => ({ ...d, balance: Number(d.balance || 0), closing: Number(d.balance || 0), amount: Number(d.balance || 0) }))),
       cards: dedupeCards(state.cards.map(c => ({ ...c, dueDate: normalizeDateStr(c.dueDate) }))),
       brokerCash: dedupeBrokerCash(state.brokerCash),
       equities: dedupeEquities(state.equities.map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase() }))),
@@ -719,9 +765,10 @@
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ action: 'syncAll', snapshot: snap, deposits: snap.deposits, cards: snap.cards, brokerCash: snap.brokerCash, equities: snap.equities, trades: snap.trades, dividends: snap.dividends })
       });
-      const txt = await res.text();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
       setSyncBadge('已同步');
-      setStatus(`同步完成 (HTTP ${res.status})：${txt.slice(0, 120)}`);
+      setStatus(`已覆蓋同步 ${snap.snapDate} 快照${data.archived ? `（並自動封存至 ${data.archived}）` : ''}。`);
     } catch (err) {
       setSyncBadge('同步失敗');
       setStatus(`同步失敗：${err.message}`);
@@ -823,23 +870,41 @@
       safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
       renderAll();
       setSyncBadge('已同步');
-      setStatus(`已從雲端讀取 ${state.snapshots.length} 筆快照。`);
+      setStatus(`已從雲端讀取 ${state.snapshots.length} 筆快照（含封存分頁）。`);
     } catch (err) {
       setSyncBadge('讀取失敗');
       setStatus(`讀取失敗：${err.message}`);
     }
   }
 
+  async function fetchSingleFx(ccy, rowId = null) {
+    if (!state.apiUrl) return;
+    const code = String(ccy || 'HKD').toUpperCase();
+    if (code === 'HKD') {
+      state.deposits.forEach(x => { if (!rowId || x.rowId === rowId) x.fxRate = 1; });
+      renderBankView();
+      renderOverview();
+      return;
+    }
+    const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
+    try {
+      const res = await fetch(`${state.apiUrl}?action=fxRate&ccy=${encodeURIComponent(code)}&date=${encodeURIComponent(d)}`);
+      const data = await res.json();
+      if (typeof data.rate === 'number') {
+        state.deposits.forEach(x => {
+          if (String(x.ccy || 'HKD').toUpperCase() === code && (!rowId || x.rowId === rowId)) x.fxRate = data.rate;
+        });
+        renderBankView();
+        renderOverview();
+      }
+    } catch {}
+  }
+
   async function fetchFxRates() {
     if (!state.apiUrl) return setStatus('請先填寫 Web App URL。');
-    const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
     const ccys = [...new Set(state.deposits.map(x => String(x.ccy || 'HKD').toUpperCase()).filter(c => c !== 'HKD'))];
-    for (const ccy of ccys) {
-      const res = await fetch(`${state.apiUrl}?action=fxRate&ccy=${encodeURIComponent(ccy)}&date=${encodeURIComponent(d)}`);
-      const data = await res.json();
-      if (typeof data.rate === 'number') state.deposits.forEach(x => { if (String(x.ccy).toUpperCase() === ccy) x.fxRate = data.rate; });
-    }
-    renderAll();
+    for (const ccy of ccys) await fetchSingleFx(ccy);
+    setStatus('已更新銀行戶口匯率。');
   }
 
   async function fetchSingleQuote(market, ticker) {
@@ -875,7 +940,7 @@
 
   function scheduleQuoteFetch(market, ticker, rowKey) {
     clearTimeout(state.quoteTimers.get(rowKey));
-    state.quoteTimers.set(rowKey, setTimeout(() => fetchSingleQuote(market, ticker), 600));
+    state.quoteTimers.set(rowKey, setTimeout(() => fetchSingleQuote(market, ticker), 500));
   }
 
   async function fetchQuotes() {
@@ -885,15 +950,19 @@
     setStatus('已更新股票名稱、現價與前收市。');
   }
 
-  function setDrawerOpen(open) {
-    $('snapSidebar')?.classList.toggle('open', open);
-    $('drawerBackdrop')?.classList.toggle('open', open);
+  function toggleDrawer(forceState) {
+    const sb = $('snapSidebar');
+    const bd = $('drawerBackdrop');
+    if (!sb || !bd) return;
+    const next = typeof forceState === 'boolean' ? forceState : !sb.classList.contains('open');
+    sb.classList.toggle('open', next);
+    bd.classList.toggle('open', next);
   }
 
   function bindEvents() {
-    $('drawerToggleBtn')?.addEventListener('click', () => setDrawerOpen(true));
-    $('drawerCloseBtn')?.addEventListener('click', () => setDrawerOpen(false));
-    $('drawerBackdrop')?.addEventListener('click', () => setDrawerOpen(false));
+    $('drawerToggleBtn')?.addEventListener('click', () => toggleDrawer());
+    $('drawerCloseBtn')?.addEventListener('click', () => toggleDrawer(false));
+    $('drawerBackdrop')?.addEventListener('click', () => toggleDrawer(false));
 
     document.addEventListener('click', e => {
       const viewBtn = e.target.closest('[data-view]');
@@ -901,7 +970,7 @@
         state.activeView = viewBtn.dataset.view;
         document.querySelectorAll('#mainTabs button').forEach(b => b.classList.toggle('active-tab', b.dataset.view === state.activeView));
         document.querySelectorAll('.view-panel').forEach(p => p.classList.toggle('active', p.id === `view-${state.activeView}`));
-        setDrawerOpen(false);
+        toggleDrawer(false);
         return;
       }
       const sortTh = e.target.closest('th[data-sort]');
@@ -943,7 +1012,7 @@
         state.equities = dedupeEquities(s.equities || []);
         state.trades = dedupeTrades(s.trades || []);
         state.dividends = dedupeDividends(s.dividends || []);
-        setDrawerOpen(false);
+        toggleDrawer(false);
         renderAll();
         return;
       }
@@ -954,7 +1023,6 @@
       }
     });
 
-    // 點選預設 0 自動清空
     document.addEventListener('focusin', e => {
       const inp = e.target;
       if (inp?.tagName === 'INPUT' && inp.type === 'number' && Number(inp.value) === 0) {
@@ -970,7 +1038,6 @@
       }
     });
 
-    // Drag & Drop
     document.addEventListener('dragstart', e => {
       const tr = e.target.closest('tr[data-drag-kind]');
       if (!tr) return;
@@ -1005,7 +1072,6 @@
       renderAll();
     });
 
-    // Pie Chart Hover Tooltip
     ['pieChart', 'stockMarketPie', 'stockHoldingsPie'].forEach(id => {
       const cv = $(id);
       if (!cv) return;
@@ -1013,22 +1079,18 @@
         const info = state.pieRegions.get(id);
         if (!info || !info.regions.length) return hideChartTooltip();
         const rect = cv.getBoundingClientRect();
-        const scaleX = cv.width / (rect.width || 1);
-        const scaleY = cv.height / (rect.height || 1);
-        const x = (e.clientX - rect.left) * scaleX - info.cx;
-        const y = (e.clientY - rect.top) * scaleY - info.cy;
-        const dist = Math.hypot(x, y);
-        if (dist > info.r) return hideChartTooltip();
+        const x = (e.clientX - rect.left) * (cv.width / (rect.width || 1)) - info.cx;
+        const y = (e.clientY - rect.top) * (cv.height / (rect.height || 1)) - info.cy;
+        if (Math.hypot(x, y) > info.r) return hideChartTooltip();
         let ang = Math.atan2(y, x) + Math.PI / 2;
         if (ang < 0) ang += Math.PI * 2;
         const hit = info.regions.find(r => ang >= (r.start + Math.PI / 2) && ang <= (r.end + Math.PI / 2));
         if (!hit) return hideChartTooltip();
-        showChartTooltip(e, `<strong>${hit.label}</strong><br>${hit.fmt(hit.value)} (${hit.pct.toFixed(1)}%)`);
+        showChartTooltip(e, `<strong>${hit.label}</strong><br>${hit.fmt(hit)} (${hit.pct.toFixed(1)}%)`);
       });
       cv.addEventListener('mouseleave', hideChartTooltip);
     });
 
-    // 輸入變更：局部更新資料，不整表重繪以保留 Tab 焦點
     document.addEventListener('input', e => {
       const t = e.target;
       if (!t?.dataset?.kind) return;
@@ -1036,14 +1098,14 @@
       const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
       if (!row) return;
       const f = t.dataset.f;
-      const numFields = ['opening','closing','fxRate','balance','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross'];
+      const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross'];
       row[f] = f === 'last4' ? last4Only(t.value) : (numFields.includes(f) ? Number(t.value || 0) : (f === 'ticker' ? String(t.value).trim().toUpperCase() : (['date','dueDate'].includes(f) ? normalizeDateStr(t.value) : t.value)));
 
       if (t.dataset.kind === 'd') {
         const ccy = String(row.ccy || 'HKD').toUpperCase();
         const rate = ccy === 'HKD' ? 1 : Number(row.fxRate || 1);
         const cell = document.querySelector(`[data-calc="d-hkd-${row.rowId}"]`);
-        if (cell) cell.textContent = fmtHkd(Number(row.closing || 0) * rate);
+        if (cell) cell.textContent = fmtHkd(Number(row.balance || 0) * rate);
       }
       if ((t.dataset.kind === 'e' || t.dataset.kind === 't') && f === 'ticker') {
         scheduleQuoteFetch(row.market || 'HK', row.ticker, `${t.dataset.kind}:${row.rowId}`);
@@ -1057,24 +1119,23 @@
       const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
       if (!row) return;
       const f = t.dataset.f;
+      if (t.dataset.kind === 'd' && f === 'ccy') fetchSingleFx(row.ccy, row.rowId);
       if (t.dataset.kind === 'c' && f === 'alias' && !row.dueDate) {
         const prevCard = [...state.snapshots].reverse().flatMap(s => s.cards || []).find(x => x.alias === row.alias && x.dueDate);
         if (prevCard) row.dueDate = addOneMonthAdjusted(prevCard.dueDate);
       }
       if (t.dataset.kind === 'c' && f === 'dueDate') row.dueDate = adjustDueDateBackward(row.dueDate);
-      if ((t.dataset.kind === 'e' || t.dataset.kind === 't') && (f === 'ticker' || f === 'market')) {
+      if (t.dataset.kind === 't' && (f === 'ticker' || f === 'market' || f === 'qty' || f === 'side')) {
         scheduleQuoteFetch(row.market || 'HK', row.ticker, `${t.dataset.kind}:${row.rowId}`);
       }
-      renderFilters();
-      renderOverview();
-      renderStockLedgerPanel();
+      renderAll();
     });
 
     $('propertyVal')?.addEventListener('input', renderPropertySummary);
     $('mortgageDebt')?.addEventListener('input', renderPropertySummary);
     $('closeLedgerBtn')?.addEventListener('click', () => { state.selectedLedgerKey = null; renderStockLedgerPanel(); });
 
-    $('addDepositBtn')?.addEventListener('click', () => { state.deposits.push({ rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', opening: 0, closing: 0, fxRate: 1 }); renderAll(); });
+    $('addDepositBtn')?.addEventListener('click', () => { state.deposits.push({ rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', balance: 0, fxRate: 1 }); renderAll(); });
     $('addCardBtn')?.addEventListener('click', () => { state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', balance: 0 }); renderAll(); });
     $('addBrokerCashBtn')?.addEventListener('click', () => { state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: 7.78 }); renderAll(); });
     $('addEquityBtn')?.addEventListener('click', () => {
@@ -1101,7 +1162,8 @@
     $('bankFilterSelect')?.addEventListener('change', e => { state.bankFilter = e.target.value; renderBankView(); });
     $('cardFilterSelect')?.addEventListener('change', e => { state.cardFilter = e.target.value; renderCardsView(); });
     $('brokerFilterSelect')?.addEventListener('change', e => { state.brokerFilter = e.target.value; renderStocksView(); });
-    $('equityDisplayCcy')?.addEventListener('change', e => { state.equityDisplayCcy = e.target.value; renderStocksView(); });
+    $('showZeroQtyCheckbox')?.addEventListener('change', e => { state.showZeroQty = Boolean(e.target.checked); renderStocksView(); });
+    $('equityDisplayCcy')?.addEventListener('change', e => { state.equityDisplayCcy = e.target.value; renderAll(); });
     $('globalModeSelect')?.addEventListener('change', renderOverview);
     $('snapshotPicker')?.addEventListener('change', e => {
       if (!e.target.value) return;
@@ -1110,7 +1172,7 @@
     $('printBtn')?.addEventListener('click', () => window.print());
     $('exportCsvBtn')?.addEventListener('click', () => {
       const mode = $('globalModeSelect')?.value || 'include_equity';
-      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsVal','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','notes'];
+      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsValUsd','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','notes'];
       const csv = [
         cols.join(','),
         ...state.snapshots.map(s => {
@@ -1133,7 +1195,7 @@
   try {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
     if ($('tzBadge')) $('tzBadge').textContent = SYS_TZ;
-    const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v9') || safeStorageGet('hk_wealth_snapshots_v8');
+    const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v10') || safeStorageGet('hk_wealth_snapshots_v9');
     state.snapshots = raw ? JSON.parse(raw).map(computeSnapshot) : [];
     const latest = state.snapshots[state.snapshots.length - 1];
     if (latest) {
@@ -1154,7 +1216,6 @@
     bindEvents();
     renderAll();
 
-    // 開 App 時自動讀取雲端，並每 60 秒自動更新持倉現價
     if (state.apiUrl) pullFromSheet(true);
     setInterval(() => {
       if (document.visibilityState === 'visible' && state.apiUrl) {
