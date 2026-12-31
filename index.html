@@ -22,7 +22,7 @@
 
   <div id="drawerBackdrop" class="drawer-backdrop"></div>
 
-  <div class="app-shell">
+  <div id="appShell" class="app-shell">
     <aside id="snapSidebar" class="card snap-sidebar no-print">
       <div class="card-head">
         <h2>截數快照設定</h2>
@@ -132,9 +132,9 @@
             <table>
               <thead>
                 <tr>
+                  <th class="sticky-col-1 sortable" data-sort="bank:alias">戶口別名</th>
+                  <th class="sticky-col-2 sortable" data-sort="bank:last4">尾數(4碼)</th>
                   <th style="width:28px"></th>
-                  <th class="sortable" data-sort="bank:alias">戶口別名</th>
-                  <th class="sortable" data-sort="bank:last4">尾數(4碼)</th>
                   <th class="sortable" data-sort="bank:bucket">類別</th>
                   <th class="sortable" data-sort="bank:ccy">幣種</th>
                   <th class="sortable" data-sort="bank:balance">結餘</th>
