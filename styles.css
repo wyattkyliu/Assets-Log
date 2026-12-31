@@ -56,18 +56,28 @@ body {
   margin: 0 auto;
   padding: 14px;
   align-items: start;
+  transition: grid-template-columns 0.2s ease;
 }
-.app-shell.sidebar-collapsed {
-  grid-template-columns: minmax(0, 1fr);
+.app-shell.drawer-collapsed {
+  grid-template-columns: 0px minmax(0, 1fr);
+  gap: 0;
 }
-.app-shell.sidebar-collapsed .snap-sidebar {
-  display: none;
+.app-shell.drawer-collapsed .snap-sidebar {
+  width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .snap-sidebar {
   position: sticky;
   top: 66px;
   z-index: 35;
+  width: 300px;
+  transition: opacity 0.18s ease;
 }
 
 .sidebar-section {
@@ -247,6 +257,7 @@ th {
   color: var(--muted);
   font-weight: 600;
 }
+
 th.sticky-col, td.sticky-col {
   position: sticky;
   left: 0;
@@ -256,17 +267,9 @@ th.sticky-col, td.sticky-col {
 }
 th.sticky-col { z-index: 3; background: #f1f5f9; }
 
-th.sticky-col-1, td.sticky-col-1 {
-  position: sticky;
-  left: 0;
-  z-index: 2;
-  background: #fff;
-}
-th.sticky-col-1 { z-index: 3; background: #f1f5f9; }
-
 th.sticky-col-2, td.sticky-col-2 {
   position: sticky;
-  left: 164px;
+  left: 162px;
   z-index: 2;
   background: #fff;
   box-shadow: 2px 0 4px rgba(15, 23, 42, 0.06);
@@ -308,13 +311,13 @@ tr.clickable-row:hover { background: #f8fafc; }
 @media (max-width: 900px) {
   body { font-size: 15px; }
   .app-shell,
-  .app-shell.sidebar-collapsed {
+  .app-shell.drawer-collapsed {
     grid-template-columns: 1fr;
     padding: 10px;
+    gap: 12px;
   }
   .snap-sidebar,
-  .app-shell.sidebar-collapsed .snap-sidebar {
-    display: block;
+  .app-shell.drawer-collapsed .snap-sidebar {
     position: fixed;
     top: 0;
     left: 0;
@@ -326,6 +329,10 @@ tr.clickable-row:hover { background: #f8fafc; }
     transform: translateX(-105%);
     transition: transform 0.22s ease;
     border-radius: 0 14px 14px 0;
+    opacity: 1;
+    pointer-events: auto;
+    border: 1px solid var(--border);
+    padding: 14px;
   }
   .snap-sidebar.open { transform: translateX(0); }
   .drawer-close-btn { display: inline-flex; }
