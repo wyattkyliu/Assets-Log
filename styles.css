@@ -57,6 +57,12 @@ body {
   padding: 14px;
   align-items: start;
 }
+.app-shell.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app-shell.sidebar-collapsed .snap-sidebar {
+  display: none;
+}
 
 .snap-sidebar {
   position: sticky;
@@ -250,6 +256,23 @@ th.sticky-col, td.sticky-col {
 }
 th.sticky-col { z-index: 3; background: #f1f5f9; }
 
+th.sticky-col-1, td.sticky-col-1 {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: #fff;
+}
+th.sticky-col-1 { z-index: 3; background: #f1f5f9; }
+
+th.sticky-col-2, td.sticky-col-2 {
+  position: sticky;
+  left: 164px;
+  z-index: 2;
+  background: #fff;
+  box-shadow: 2px 0 4px rgba(15, 23, 42, 0.06);
+}
+th.sticky-col-2 { z-index: 3; background: #f1f5f9; }
+
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: var(--text); background: #eff6ff; }
 tr.dragging { opacity: 0.45; background: #eff6ff; }
@@ -284,11 +307,14 @@ tr.clickable-row:hover { background: #f8fafc; }
 
 @media (max-width: 900px) {
   body { font-size: 15px; }
-  .app-shell {
+  .app-shell,
+  .app-shell.sidebar-collapsed {
     grid-template-columns: 1fr;
     padding: 10px;
   }
-  .snap-sidebar {
+  .snap-sidebar,
+  .app-shell.sidebar-collapsed .snap-sidebar {
+    display: block;
     position: fixed;
     top: 0;
     left: 0;
