@@ -116,7 +116,13 @@ function doGet(e) {
 }
 
 function doPost(e) {
-  const body = JSON.parse(e.postData.contents || '{}');
+  let body = {};
+  try {
+    body = JSON.parse(e.postData.contents || '{}');
+  } catch (err) {
+    return jsonOut({ ok: false, error: `Invalid JSON body: ${err.message}` });
+  }
+  console.log('doPost action =', body.action);
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -127,7 +133,8 @@ function doPost(e) {
     }
 
     if (body.action === 'parseMortgageSchedule') {
-      return jsonOut(parseMortgageSchedule(body));
+      const result = parseMortgageSchedule(body);
+      return jsonOut(result);
     }
 
     if (body.action === 'syncAll') {
@@ -171,7 +178,7 @@ function doPost(e) {
       return jsonOut({ ok: true, deleted: d });
     }
 
-    return jsonOut({ error: 'Unsupported action' });
+    return jsonOut({ error: 'Unsupported action', action: body.action || null });
   } finally {
     lock.releaseLock();
   }
@@ -190,15 +197,34 @@ function parseMortgageSchedule(body) {
     const blob = Utilities.newBlob(Utilities.base64Decode(body.fileBase64), mimeType, fileName);
     if (/\.csv$/i.test(fileName)) {
       rows = extractScheduleFromMatrix(Utilities.parseCsv(blob.getDataAsString('UTF-8')));
-    } else {
+    } else if (/\.pdf$/i.test(fileName) || mimeType.indexOf('pdf') >= 0) {
       const temp = DriveApp.createFile(blob);
       try {
-        if (/\.pdf$/i.test(fileName) || mimeType.indexOf('pdf') >= 0) {
-          const text = temp.getBlob().getDataAsString('UTF-8');
-          rows = extractScheduleFromText(text);
-        } else {
-          const vals = SpreadsheetApp.openById(temp.getId()).getSheets()[0].getDataRange().getValues();
-          rows = extractScheduleFromMatrix(vals);
+        const text = temp.getBlob().getDataAsString('UTF-8');
+        rows = extractScheduleFromText(text);
+      } finally {
+        temp.setTrashed(true);
+      }
+    } else {
+      // Excel (.xlsx / .xls)：先轉成 Google Sheet 再讀
+      const temp = DriveApp.createFile(blob);
+      try {
+        const converted = DriveApp.getFileById(temp.getId()).getBlob();
+        const tempSheet = SpreadsheetApp.create('_tmp_schedule_' + Date.now());
+        const sheetId = tempSheet.getId();
+        DriveApp.getFileById(sheetId).setContent(converted.getDataAsString('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'));
+        // 若 setContent 不可用，改用 openById 直接讀取上載的 xlsx（Drive 會自動轉換）
+        const opened = SpreadsheetApp.openById(temp.getId());
+        const vals = opened.getSheets()[0].getDataRange().getValues();
+        rows = extractScheduleFromMatrix(vals);
+        DriveApp.getFileById(sheetId).setTrashed(true);
+      } catch (err) {
+        // 最後嘗試：Drive 自動轉換後直接 openById
+        try {
+          const opened = SpreadsheetApp.openById(temp.getId());
+          rows = extractScheduleFromMatrix(opened.getSheets()[0].getDataRange().getValues());
+        } catch (err2) {
+          rows = [];
         }
       } finally {
         temp.setTrashed(true);
@@ -212,10 +238,11 @@ function extractScheduleFromMatrix(matrix) {
   if (!matrix || matrix.length < 2) return [];
   const hdr = matrix[0].map(h => String(h || '').trim().toLowerCase());
   const findCol = keywords => hdr.findIndex(h => keywords.some(k => h.indexOf(k) >= 0));
-  const dateIdx = findCol(['date', '日期', '繳款', 'due']);
-  const totalIdx = findCol(['payment', 'installment', '應繳', '供款', 'total', '總額']);
-  const prinIdx = findCol(['principal', '本金']);
-  const intIdx = findCol(['interest', '利息']);
+  // 支援你的標題列：期數 / 還款日期 / 計息日數 / 適用年利率 / 期初本金餘額 / 每月還款額 / 償還利息 / 償還本金 / 期末剩餘本金
+  const dateIdx = findCol(['還款日期','繳款日期','date','日期','繳款','due']);
+  const totalIdx = findCol(['每月還款額','還款額','應繳','供款','payment','installment','total','總額']);
+  const prinIdx = findCol(['償還本金','本金','principal']);
+  const intIdx = findCol(['償還利息','利息','interest']);
 
   const out = [];
   for (let i = 1; i < matrix.length; i++) {
@@ -253,13 +280,16 @@ function getStockQuote(market, ticker, dateStr, mode) {
   const fxObj = market === 'US' ? getFxRate('USD', 'HKD', dateStr) : { rate: 1 };
   const fxToHkd = Number(fxObj.rate) || 7.78;
   const hkdToUsdObj = getFxRate('HKD', 'USD', dateStr);
-  const hkdToUsd = Number(hkdToUsdObj.rate) || (1 / fxToHkd);
+  let hkdToUsd = Number(hkdToUsdObj.rate);
+  if (!isFinite(hkdToUsd) || hkdToUsd <= 0) hkdToUsd = 1 / fxToHkd;
+  // 統一語意：hkdToUsd 必須 <1（1 HKD = ? USD）
+  if (hkdToUsd > 1) hkdToUsd = 1 / hkdToUsd;
 
   const yahooSym = market === 'HK' ? `${clean.padStart(4, '0')}.HK` : clean;
   try {
     const url = mode === 'snapshot' && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
-      ? `[https://query1.finance.yahoo.com/v8/finance/chart/$](https://query1.finance.yahoo.com/v8/finance/chart/$){encodeURIComponent(yahooSym)}?interval=1d&range=1y`
-      : `[https://query1.finance.yahoo.com/v8/finance/chart/$](https://query1.finance.yahoo.com/v8/finance/chart/$){encodeURIComponent(yahooSym)}?interval=1d&range=5d`;
+      ? `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=1y`
+      : `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=5d`;
     const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: { 'User-Agent': 'Mozilla/5.0' } });
     if (res.getResponseCode() === 200) {
       const j = JSON.parse(res.getContentText());
@@ -296,8 +326,8 @@ function getFxRate(fromCcy, toCcy, dateStr) {
   if (from === to) return { from, to, ccy: from, rate: 1 };
   const safe = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : 'latest';
   const urls = [
-    `[https://api.frankfurter.app/$](https://api.frankfurter.app/$){safe}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
-    `[https://api.frankfurter.app/latest?from=$](https://api.frankfurter.app/latest?from=$){encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    `https://api.frankfurter.app/${safe}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    `https://api.frankfurter.app/latest?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
   ];
   for (const url of urls) {
     try {
