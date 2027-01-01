@@ -2,6 +2,7 @@
   "name": "個人資產與現金流 PWA",
   "short_name": "WealthPWA",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
