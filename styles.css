@@ -234,6 +234,8 @@ body {
   font-weight: 600;
   color: var(--text);
 }
+.projection-note.pos { color: var(--pos); }
+.projection-note.neg { color: var(--neg); }
 
 input, select, button {
   font: inherit;
@@ -388,8 +390,14 @@ tr.clickable-row:hover { background: #f8fafc; }
 
 @media print {
   .no-print, .snap-sidebar, .drawer-backdrop { display: none !important; }
+  button { display: none !important; }
   .app-shell { grid-template-columns: 1fr; }
   .view-panel { display: block !important; }
   body { background: #fff; }
   .card { box-shadow: none; break-inside: avoid; }
+  th.sticky-col, td.sticky-col,
+  th.sticky-col-2, td.sticky-col-2 {
+    position: static;
+    box-shadow: none;
+  }
 }
