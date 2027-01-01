@@ -1,10 +1,12 @@
-const CACHE_NAME = 'wealth-pwa-v11';
+const CACHE_NAME = 'wealth-pwa-v12';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.json'];
 
 self.addEventListener('install', event => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS)).catch(() => {})
+    caches.open(CACHE_NAME).then(cache =>
+      Promise.allSettled(ASSETS.map(url => cache.add(url)))
+    ).catch(() => {})
   );
 });
 
@@ -21,6 +23,7 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  const isNavigation = event.request.mode === 'navigate';
   event.respondWith(
     fetch(event.request)
       .then(res => {
@@ -30,6 +33,13 @@ self.addEventListener('fetch', event => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => {
+        if (isNavigation) {
+          return caches.match('./', { ignoreSearch: true })
+            .then(hit => hit || caches.match('./index.html', { ignoreSearch: true }))
+            .then(hit => hit || caches.match(event.request, { ignoreSearch: true }));
+        }
+        return caches.match(event.request, { ignoreSearch: true });
+      })
   );
 });
