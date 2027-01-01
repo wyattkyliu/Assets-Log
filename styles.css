@@ -12,8 +12,8 @@
 
 * { box-sizing: border-box; }
 html, body {
-  touch-action: manipulation;
-  overscroll-behavior: none;
+  overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
 }
 body {
   margin: 0;
@@ -22,6 +22,7 @@ body {
   color: var(--text);
   line-height: 1.5;
   font-size: 14px;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .app-header {
@@ -30,7 +31,7 @@ body {
   z-index: 40;
   background: #0f172a;
   color: #fff;
-  padding: 10px 14px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -78,7 +79,7 @@ body {
 
 .snap-sidebar {
   position: sticky;
-  top: 66px;
+  top: 72px;
   z-index: 35;
   width: 300px;
   transition: opacity 0.18s ease;
@@ -104,8 +105,12 @@ body {
   inset: 0;
   background: rgba(15, 23, 42, 0.45);
   z-index: 45;
+  pointer-events: none;
 }
-.drawer-backdrop.open { display: block; }
+.drawer-backdrop.open {
+  display: block;
+  pointer-events: auto;
+}
 .drawer-close-btn { display: none; }
 
 .main-col { min-width: 0; }
@@ -243,6 +248,8 @@ input, select, button {
   border-radius: 8px;
   border: 1px solid var(--border);
   padding: 7px 10px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 input, select { background: #fff; color: var(--text); }
 input[readonly] { background: #f1f5f9; color: #334155; }
@@ -253,6 +260,8 @@ button {
   border-color: var(--primary);
   cursor: pointer;
   font-weight: 600;
+  user-select: none;
+  -webkit-user-select: none;
 }
 button:hover { background: var(--primary-hover); }
 button.secondary {
@@ -273,7 +282,7 @@ button.active-tab {
   border-color: var(--primary);
 }
 
-.table-wrap { overflow-x: auto; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table {
   width: 100%;
   border-collapse: collapse;
@@ -362,16 +371,20 @@ tr.clickable-row:hover { background: #f8fafc; }
     width: min(88vw, 330px);
     max-height: 100vh;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
     z-index: 50;
     transform: translateX(-105%);
     transition: transform 0.22s ease;
     border-radius: 0 14px 14px 0;
     opacity: 1;
-    pointer-events: auto;
+    pointer-events: none;
     border: 1px solid var(--border);
     padding: 14px;
   }
-  .snap-sidebar.open { transform: translateX(0); }
+  .snap-sidebar.open {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
   .drawer-close-btn { display: inline-flex; }
   .tabs .tab-overview { flex: 1.4 1 110px; padding: 9px 12px; }
   .tabs .tab-item { flex: 1 1 82px; padding: 8px 8px; font-size: 12px; }
