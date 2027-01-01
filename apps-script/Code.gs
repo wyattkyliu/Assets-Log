@@ -10,6 +10,8 @@ const HEADERS = {
   Trades: ['snapDate','rowId','date','broker','market','ticker','side','qty','price','fee'],
   Dividends: ['snapDate','rowId','date','broker','ticker','ccy','gross','fee'],
   Property_Valuations: ['snapDate','source1','val1','avgHkd'],
+  Mortgage_Schedule: ['period','dueDate','interestDays','annualRate','openingBalance','payment','interest','principal','closingBalance'],
+  Mortgage_Payments: ['date','payment','principal','interest','payer1Amt','payer2Amt'],
   _Quotes: ['symbol','targetDate','name','price','prevClose','fxToHkd','updatedAt']
 };
 
@@ -20,8 +22,9 @@ function normalizeDateKey(val) {
   }
   const s = String(val ?? '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m = s.match(/(\d{4})-(\d{2})-(\d{2})/);
-  return m ? `${m[1]}-${m[2]}-${m[3]}` : s;
+  const m = s.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
+  return s;
 }
 
 function formatCellValue(val) {
@@ -32,15 +35,30 @@ function formatCellValue(val) {
 
 function toNumOrNull(v) {
   if (v === '' || v === null || v === undefined) return null;
-  const n = Number(String(v).replace(/[,$\sHKUS]/gi, ''));
+  const n = Number(String(v).replace(/[,$\s%HKUS]/gi, ''));
   return isNaN(n) ? null : n;
+}
+
+function normalizeUsdToHkdFx(v) {
+  const n = toNumOrNull(v);
+  if (n === null || n <= 0) return 7.78;
+  // 防禦舊資料或匯率反寫成 0.128 的情況
+  if (n > 0.08 && n < 0.35) return Number((1 / n).toFixed(4));
+  return n;
+}
+
+function parseBoolPaid(v) {
+  if (v === true || v === 1) return true;
+  const s = String(v ?? '').trim().toUpperCase();
+  return s === 'TRUE' || s === 'YES' || s === '1' || s === '已還款' || s === 'PAID';
 }
 
 function normalizeCashRecord(rec) {
   const obj = Object.assign({}, rec);
   obj.snapDate = normalizeDateKey(obj.snapDate || '');
   const ccy = String(obj.ccy || 'HKD').toUpperCase();
-  const fx = ccy === 'HKD' ? 1 : (toNumOrNull(obj.fxRate) || 1);
+  let fx = ccy === 'HKD' ? 1 : (toNumOrNull(obj.fxRate) || 1);
+  if (ccy === 'USD') fx = normalizeUsdToHkdFx(fx);
   const balFromNew = toNumOrNull(obj.balance);
   const closing = toNumOrNull(obj.closing);
   const opening = toNumOrNull(obj.opening);
@@ -62,7 +80,6 @@ function migrateCashSheet(sh) {
   const isSame = rawHeaders.length === targetHeaders.length && targetHeaders.every((h, i) => rawHeaders[i] === h);
   if (isSame) return false;
 
-  const hasLegacy = rawHeaders.some(h => ['opening', 'closing', 'amount'].includes(h.toLowerCase()));
   const rows = [targetHeaders];
   for (let i = 1; i < data.length; i++) {
     const rec = {};
@@ -76,18 +93,45 @@ function migrateCashSheet(sh) {
   }
   sh.clearContents();
   sh.getRange(1, 1, rows.length, targetHeaders.length).setValues(rows);
-  return hasLegacy || !isSame;
+  return true;
 }
 
-function migrateCashAccountsSchema() {
-  const migrated = [];
+function migrateCreditCardsSheet(sh) {
+  if (!sh || sh.getLastRow() < 1) return false;
+  const targetHeaders = HEADERS.Credit_Cards;
+  const data = sh.getDataRange().getValues();
+  const rawHeaders = data[0].map(h => String(h || '').trim());
+  const isSame = rawHeaders.length === targetHeaders.length && targetHeaders.every((h, i) => rawHeaders[i] === h);
+  if (isSame) return false;
+
+  const rows = [targetHeaders];
+  for (let i = 1; i < data.length; i++) {
+    const rec = {};
+    rawHeaders.forEach((k, idx) => { if (k) rec[k] = formatCellValue(data[i][idx]); });
+    const last4 = String(rec.last4 || '').replace(/\D/g, '').slice(-4);
+    const paid = parseBoolPaid(rec.paid);
+    rows.push([
+      normalizeDateKey(rec.snapDate || ''),
+      rec.rowId || '',
+      rec.alias || '',
+      last4 ? '@' + last4 : '',
+      normalizeDateKey(rec.dueDate || ''),
+      normalizeDateKey(rec.repayDate || ''),
+      paid ? 'TRUE' : 'FALSE',
+      Number(toNumOrNull(rec.balance) || 0)
+    ]);
+  }
+  sh.clearContents();
+  sh.getRange(1, 1, rows.length, targetHeaders.length).setValues(rows);
+  return true;
+}
+
+function migrateSchemas() {
   SS.getSheets().forEach(sh => {
     const name = sh.getName();
-    if (name === 'Cash_Accounts' || name.indexOf('Cash_Accounts_Archive_') === 0) {
-      if (migrateCashSheet(sh)) migrated.push(name);
-    }
+    if (name === 'Cash_Accounts' || name.indexOf('Cash_Accounts_Archive_') === 0) migrateCashSheet(sh);
+    if (name === 'Credit_Cards' || name.indexOf('Credit_Cards_Archive_') === 0) migrateCreditCardsSheet(sh);
   });
-  return migrated;
 }
 
 function doGet(e) {
@@ -109,32 +153,27 @@ function doGet(e) {
       brokerCash: readSheetWithArchives('Broker_Cash'),
       equities: readSheetWithArchives('Equities'),
       trades: readSheetWithArchives('Trades'),
-      dividends: readSheetWithArchives('Dividends')
+      dividends: readSheetWithArchives('Dividends'),
+      mortgageSchedule: readSheet('Mortgage_Schedule'),
+      mortgagePayments: readSheet('Mortgage_Payments')
     });
   }
   return jsonOut({ error: 'Unknown action' });
 }
 
 function doPost(e) {
-  let body = {};
-  try {
-    body = JSON.parse(e.postData.contents || '{}');
-  } catch (err) {
-    return jsonOut({ ok: false, error: `Invalid JSON body: ${err.message}` });
-  }
-  console.log('doPost action =', body.action);
+  const body = JSON.parse(e.postData.contents || '{}');
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    if (body.action === 'migrateCashAccounts') {
-      const migrated = migrateCashAccountsSchema();
+    if (body.action === 'migrateSchemas' || body.action === 'migrateCashAccounts') {
+      migrateSchemas();
       SpreadsheetApp.flush();
-      return jsonOut({ ok: true, migrated });
+      return jsonOut({ ok: true });
     }
 
     if (body.action === 'parseMortgageSchedule') {
-      const result = parseMortgageSchedule(body);
-      return jsonOut(result);
+      return jsonOut(parseMortgageSchedule(body));
     }
 
     if (body.action === 'syncAll') {
@@ -143,26 +182,50 @@ function doPost(e) {
       if (!d) return jsonOut({ error: 'Missing snapDate' });
       snap.snapDate = d;
       Object.keys(HEADERS).forEach(n => ensureSheet(n, HEADERS[n]));
-      migrateCashAccountsSchema();
+      migrateSchemas();
       upsertRow('Snapshots', HEADERS.Snapshots, snap);
 
       replaceByDate('Cash_Accounts', HEADERS.Cash_Accounts, d, (body.deposits || []).map(x => {
         const norm = normalizeCashRecord(x);
-        return [d, norm.rowId || '', norm.alias || '', '@' + String(norm.last4 || '').slice(-4), norm.bucket || 'HKD_SAV', norm.ccy, norm.balance, norm.fxRate, norm.amountHkd];
+        const l4 = String(norm.last4 || '').replace(/\D/g, '').slice(-4);
+        return [d, norm.rowId || '', norm.alias || '', l4 ? '@' + l4 : '', norm.bucket || 'HKD_SAV', norm.ccy, norm.balance, norm.fxRate, norm.amountHkd];
       }));
-      replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, (body.cards || []).map(x => [
-        d, x.rowId || '', x.alias || '', '@' + String(x.last4 || '').slice(-4),
-        normalizeDateKey(x.dueDate || ''), normalizeDateKey(x.repayDate || ''), x.paid ? 'TRUE' : 'FALSE', Number(x.balance || 0)
-      ]));
-      replaceByDate('Broker_Cash', HEADERS.Broker_Cash, d, (body.brokerCash || []).map(x => [d, x.rowId || '', x.broker || '', Number(x.hkd || 0), Number(x.usd || 0), Number(x.usdFx || 7.78)]));
+      replaceByDate('Credit_Cards', HEADERS.Credit_Cards, d, (body.cards || []).map(x => {
+        const l4 = String(x.last4 || '').replace(/\D/g, '').slice(-4);
+        const paid = parseBoolPaid(x.paid);
+        const dueDate = normalizeDateKey(x.dueDate || '');
+        const repayDate = normalizeDateKey(x.repayDate || '') || (paid ? d : '');
+        return [d, x.rowId || '', x.alias || '', l4 ? '@' + l4 : '', dueDate, repayDate, paid ? 'TRUE' : 'FALSE', Number(x.balance || 0)];
+      }));
+      replaceByDate('Broker_Cash', HEADERS.Broker_Cash, d, (body.brokerCash || []).map(x => [d, x.rowId || '', x.broker || '', Number(x.hkd || 0), Number(x.usd || 0), normalizeUsdToHkdFx(x.usdFx)]));
       replaceByDate('Equities', HEADERS.Equities, d, (body.equities || []).map(x => {
-        const fx = String(x.market || 'HK').toUpperCase() === 'US' ? Number(x.fxRate || 7.78) : 1;
+        const isUs = String(x.market || 'HK').toUpperCase() === 'US';
+        const fx = isUs ? normalizeUsdToHkdFx(x.fxRate) : 1;
         const sh = Number(x.shares || 0), pr = Number(x.price || 0);
-        return [d, x.rowId || '', x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim().toUpperCase(), x.name || '', sh, Number(x.avgCost || 0), pr, Number(x.prevClose || pr), fx, sh * pr * fx];
+        return [d, x.rowId || '', x.broker || '', isUs ? 'US' : 'HK', '@' + String(x.ticker || '').trim().toUpperCase(), x.name || '', sh, Number(x.avgCost || 0), pr, Number(x.prevClose || pr), fx, sh * pr * fx];
       }));
       replaceByDate('Trades', HEADERS.Trades, d, (body.trades || []).map(x => [d, x.rowId || '', normalizeDateKey(x.date || d), x.broker || '', x.market || 'HK', '@' + String(x.ticker || '').trim().toUpperCase(), x.side || 'BUY', Number(x.qty || 0), Number(x.price || 0), Number(x.fee || 0)]));
       replaceByDate('Dividends', HEADERS.Dividends, d, (body.dividends || []).map(x => [d, x.rowId || '', normalizeDateKey(x.date || d), x.broker || '', '@' + String(x.ticker || '').trim().toUpperCase(), x.ccy || 'HKD', Number(x.gross || 0), Number(x.fee || 0)]));
       replaceByDate('Property_Valuations', HEADERS.Property_Valuations, d, [[d, 'MANUAL', Number(snap.propertyVal || 0), Number(snap.propertyVal || 0)]]);
+
+      if (Array.isArray(body.mortgageSchedule)) {
+        const sh = ensureSheet('Mortgage_Schedule', HEADERS.Mortgage_Schedule);
+        const rows = [HEADERS.Mortgage_Schedule].concat(body.mortgageSchedule.map(r => [
+          r.period ?? '', normalizeDateKey(r.dueDate || ''), r.interestDays ?? '', r.annualRate ?? '',
+          r.openingBalance ?? '', Number(r.payment || 0), Number(r.interest || 0), Number(r.principal || 0), r.closingBalance ?? ''
+        ]));
+        sh.clearContents();
+        sh.getRange(1, 1, rows.length, HEADERS.Mortgage_Schedule.length).setValues(rows);
+      }
+
+      if (Array.isArray(body.mortgagePayments)) {
+        const sh = ensureSheet('Mortgage_Payments', HEADERS.Mortgage_Payments);
+        const rows = [HEADERS.Mortgage_Payments].concat(body.mortgagePayments.map(p => [
+          normalizeDateKey(p.date || ''), Number(p.payment || 0), Number(p.principal || 0), Number(p.interest || 0), Number(p.payer1Amt || 0), Number(p.payer2Amt || 0)
+        ]));
+        sh.clearContents();
+        sh.getRange(1, 1, rows.length, HEADERS.Mortgage_Payments.length).setValues(rows);
+      }
 
       const archivedName = archiveOldRowsIfNeeded();
       SpreadsheetApp.flush();
@@ -178,7 +241,7 @@ function doPost(e) {
       return jsonOut({ ok: true, deleted: d });
     }
 
-    return jsonOut({ error: 'Unsupported action', action: body.action || null });
+    return jsonOut({ error: 'Unsupported action' });
   } finally {
     lock.releaseLock();
   }
@@ -197,34 +260,36 @@ function parseMortgageSchedule(body) {
     const blob = Utilities.newBlob(Utilities.base64Decode(body.fileBase64), mimeType, fileName);
     if (/\.csv$/i.test(fileName)) {
       rows = extractScheduleFromMatrix(Utilities.parseCsv(blob.getDataAsString('UTF-8')));
-    } else if (/\.pdf$/i.test(fileName) || mimeType.indexOf('pdf') >= 0) {
-      const temp = DriveApp.createFile(blob);
-      try {
-        const text = temp.getBlob().getDataAsString('UTF-8');
-        rows = extractScheduleFromText(text);
-      } finally {
-        temp.setTrashed(true);
-      }
     } else {
-      // Excel (.xlsx / .xls)：先轉成 Google Sheet 再讀
       const temp = DriveApp.createFile(blob);
       try {
-        const converted = DriveApp.getFileById(temp.getId()).getBlob();
-        const tempSheet = SpreadsheetApp.create('_tmp_schedule_' + Date.now());
-        const sheetId = tempSheet.getId();
-        DriveApp.getFileById(sheetId).setContent(converted.getDataAsString('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'));
-        // 若 setContent 不可用，改用 openById 直接讀取上載的 xlsx（Drive 會自動轉換）
-        const opened = SpreadsheetApp.openById(temp.getId());
-        const vals = opened.getSheets()[0].getDataRange().getValues();
-        rows = extractScheduleFromMatrix(vals);
-        DriveApp.getFileById(sheetId).setTrashed(true);
-      } catch (err) {
-        // 最後嘗試：Drive 自動轉換後直接 openById
-        try {
-          const opened = SpreadsheetApp.openById(temp.getId());
-          rows = extractScheduleFromMatrix(opened.getSheets()[0].getDataRange().getValues());
-        } catch (err2) {
-          rows = [];
+        if (/\.pdf$/i.test(fileName) || mimeType.indexOf('pdf') >= 0) {
+          // 嘗試以 Drive OCR / Google Doc 轉換擷取 PDF 文字
+          let text = '';
+          try {
+            if (typeof Drive !== 'undefined' && Drive.Files && Drive.Files.copy) {
+              const docFile = Drive.Files.copy({ title: 'ocr_schedule', mimeType: 'application/vnd.google-apps.document' }, temp.getId(), { ocr: true });
+              const doc = DocumentApp.openById(docFile.id);
+              text = doc.getBody().getText();
+              DriveApp.getFileById(docFile.id).setTrashed(true);
+            }
+          } catch (ocrErr) {}
+          if (!text) text = blob.getDataAsString('UTF-8');
+          rows = extractScheduleFromText(text);
+        } else {
+          // .xlsx / .xls 轉換為 Google Sheet 讀取
+          let vals = [];
+          try {
+            if (typeof Drive !== 'undefined' && Drive.Files && Drive.Files.copy) {
+              const converted = Drive.Files.copy({ title: 'conv_schedule', mimeType: 'application/vnd.google-apps.spreadsheet' }, temp.getId());
+              vals = SpreadsheetApp.openById(converted.id).getSheets()[0].getDataRange().getValues();
+              DriveApp.getFileById(converted.id).setTrashed(true);
+            }
+          } catch (xlErr) {}
+          if (!vals.length) {
+            try { vals = SpreadsheetApp.openById(temp.getId()).getSheets()[0].getDataRange().getValues(); } catch (e) {}
+          }
+          rows = extractScheduleFromMatrix(vals);
         }
       } finally {
         temp.setTrashed(true);
@@ -236,23 +301,47 @@ function parseMortgageSchedule(body) {
 
 function extractScheduleFromMatrix(matrix) {
   if (!matrix || matrix.length < 2) return [];
-  const hdr = matrix[0].map(h => String(h || '').trim().toLowerCase());
+  // 自動尋找含「還款日期 / 每月還款額 / 償還本金」的標題列
+  let hdrRowIdx = 0;
+  for (let i = 0; i < Math.min(matrix.length, 15); i++) {
+    const joined = matrix[i].map(c => String(c || '')).join(' ');
+    if (/還款日期|每月還款額|償還本金|償還利息|due\s*date|payment|principal/i.test(joined)) {
+      hdrRowIdx = i;
+      break;
+    }
+  }
+  const hdr = matrix[hdrRowIdx].map(h => String(h || '').trim().toLowerCase());
   const findCol = keywords => hdr.findIndex(h => keywords.some(k => h.indexOf(k) >= 0));
-  // 支援你的標題列：期數 / 還款日期 / 計息日數 / 適用年利率 / 期初本金餘額 / 每月還款額 / 償還利息 / 償還本金 / 期末剩餘本金
-  const dateIdx = findCol(['還款日期','繳款日期','date','日期','繳款','due']);
-  const totalIdx = findCol(['每月還款額','還款額','應繳','供款','payment','installment','total','總額']);
-  const prinIdx = findCol(['償還本金','本金','principal']);
-  const intIdx = findCol(['償還利息','利息','interest']);
+
+  const periodIdx = findCol(['期數', 'period', 'no']);
+  const dateIdx = findCol(['還款日期', '日期', '繳款', 'date', 'due']);
+  const daysIdx = findCol(['計息日數', 'days']);
+  const rateIdx = findCol(['適用年利率', '年利率', 'rate']);
+  const openIdx = findCol(['期初本金餘額', '期初', 'opening']);
+  const totalIdx = findCol(['每月還款額', '應繳', '供款', 'payment', 'installment', 'total']);
+  const intIdx = findCol(['償還利息', '利息', 'interest']);
+  const prinIdx = findCol(['償還本金', '本金', 'principal']);
+  const closeIdx = findCol(['期末剩餘本金', '期末', 'closing']);
 
   const out = [];
-  for (let i = 1; i < matrix.length; i++) {
+  for (let i = hdrRowIdx + 1; i < matrix.length; i++) {
     const r = matrix[i];
     const dRaw = dateIdx >= 0 ? normalizeDateKey(r[dateIdx]) : '';
     const principal = prinIdx >= 0 ? (toNumOrNull(r[prinIdx]) || 0) : 0;
     const interest = intIdx >= 0 ? (toNumOrNull(r[intIdx]) || 0) : 0;
     const payment = totalIdx >= 0 ? (toNumOrNull(r[totalIdx]) || (principal + interest)) : (principal + interest);
     if (dRaw && (payment > 0 || principal > 0 || interest > 0)) {
-      out.push({ dueDate: dRaw, payment, principal, interest });
+      out.push({
+        period: periodIdx >= 0 ? r[periodIdx] : (out.length + 1),
+        dueDate: dRaw,
+        interestDays: daysIdx >= 0 ? (toNumOrNull(r[daysIdx]) || 0) : 0,
+        annualRate: rateIdx >= 0 ? (toNumOrNull(r[rateIdx]) || 0) : 0,
+        openingBalance: openIdx >= 0 ? (toNumOrNull(r[openIdx]) || 0) : 0,
+        payment,
+        interest,
+        principal,
+        closingBalance: closeIdx >= 0 ? (toNumOrNull(r[closeIdx]) || 0) : 0
+      });
     }
   }
   return out;
@@ -262,14 +351,15 @@ function extractScheduleFromText(text) {
   const out = [];
   const lines = String(text || '').split(/\r?\n/);
   lines.forEach(line => {
-    const dm = line.match(/(\d{4}[-\/]\d{2}[-\/]\d{2})/);
+    const dm = line.match(/(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
     const nums = (line.match(/\d[\d,]*\.\d{2}/g) || []).map(v => Number(v.replace(/,/g, '')));
-    if (dm && nums.length >= 2) {
-      const dueDate = dm[1].replace(/\//g, '-');
-      const payment = nums[0];
-      const principal = nums.length >= 3 ? nums[1] : nums[0];
-      const interest = nums.length >= 3 ? nums[2] : Math.max(0, payment - principal);
-      out.push({ dueDate, payment, principal, interest });
+    if (dm && nums.length >= 3) {
+      const dueDate = normalizeDateKey(dm[1]);
+      // 常見順序：期初餘額、每月還款額、償還利息、償還本金、期末餘額
+      const payment = nums.length >= 4 ? nums[1] : nums[0];
+      const interest = nums.length >= 4 ? nums[2] : 0;
+      const principal = nums.length >= 4 ? nums[3] : nums[1];
+      out.push({ dueDate, payment, interest, principal });
     }
   });
   return out;
@@ -277,13 +367,12 @@ function extractScheduleFromText(text) {
 
 function getStockQuote(market, ticker, dateStr, mode) {
   const clean = String(ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
-  const fxObj = market === 'US' ? getFxRate('USD', 'HKD', dateStr) : { rate: 1 };
-  const fxToHkd = Number(fxObj.rate) || 7.78;
+  const fxObj = market === 'US' ? getFxRate('USD', 'HKD', dateStr) : { rate: 7.78 };
+  const fxToHkd = normalizeUsdToHkdFx(fxObj.rate);
   const hkdToUsdObj = getFxRate('HKD', 'USD', dateStr);
-  let hkdToUsd = Number(hkdToUsdObj.rate);
-  if (!isFinite(hkdToUsd) || hkdToUsd <= 0) hkdToUsd = 1 / fxToHkd;
-  // 統一語意：hkdToUsd 必須 <1（1 HKD = ? USD）
-  if (hkdToUsd > 1) hkdToUsd = 1 / hkdToUsd;
+  const hkdToUsd = (typeof hkdToUsdObj.rate === 'number' && hkdToUsdObj.rate > 0 && hkdToUsdObj.rate < 0.5)
+    ? hkdToUsdObj.rate
+    : (1 / fxToHkd);
 
   const yahooSym = market === 'HK' ? `${clean.padStart(4, '0')}.HK` : clean;
   try {
@@ -334,10 +423,17 @@ function getFxRate(fromCcy, toCcy, dateStr) {
       const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
       if (r.getResponseCode() === 200) {
         const j = JSON.parse(r.getContentText());
-        if (j && j.rates && j.rates[to]) return { from, to, ccy: from, rate: Number(j.rates[to]), date: j.date };
+        if (j && j.rates && typeof j.rates[to] === 'number') {
+          let rate = Number(j.rates[to]);
+          if (from === 'USD' && to === 'HKD') rate = normalizeUsdToHkdFx(rate);
+          if (from === 'HKD' && to === 'USD' && rate > 1) rate = Number((1 / rate).toFixed(6));
+          return { from, to, ccy: from, rate, date: j.date };
+        }
       }
     } catch (err) {}
   }
+  if (from === 'USD' && to === 'HKD') return { from, to, ccy: from, rate: 7.78 };
+  if (from === 'HKD' && to === 'USD') return { from, to, ccy: from, rate: Number((1 / 7.78).toFixed(6)) };
   return { from, to, ccy: from, rate: null };
 }
 
@@ -355,6 +451,7 @@ function archiveOldRowsIfNeeded() {
     const sh = SS.getSheetByName(name);
     if (!sh || sh.getLastRow() < 2) return;
     if (name === 'Cash_Accounts') migrateCashSheet(sh);
+    if (name === 'Credit_Cards') migrateCreditCardsSheet(sh);
     const data = sh.getDataRange().getValues();
     const hdr = data[0];
     const kept = [hdr];
@@ -426,6 +523,7 @@ function upsertRow(name, headers, obj) {
 function replaceByDate(name, headers, dateStr, rows) {
   const sh = ensureSheet(name, headers);
   if (name === 'Cash_Accounts') migrateCashSheet(sh);
+  if (name === 'Credit_Cards') migrateCreditCardsSheet(sh);
   const vals = sh.getDataRange().getValues();
   const targetKey = normalizeDateKey(dateStr);
   const kept = [headers];
