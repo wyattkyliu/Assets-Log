@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0f172a" />
   <title>個人資產追蹤 PWA</title>
   <link rel="manifest" href="manifest.json" />
@@ -31,7 +31,6 @@
       <form id="snapshotForm" class="form-stack">
         <label>截數日 <input type="date" id="snapDate" required /></label>
         <label>載入既有快照 <select id="snapshotPicker"></select></label>
-        <label>備註 / 修正說明 <input type="text" id="snapNotes" placeholder="例如：月底結算、新增定期" /></label>
         <button type="button" class="secondary" id="resetFormBtn">Reset 歸零</button>
       </form>
 
@@ -58,9 +57,9 @@
       <div class="sidebar-section">
         <h3>雲端同步與匯出</h3>
         <input id="apiUrlInput" type="url" placeholder="Google Apps Script Web App URL" />
+        <button id="syncPullBtn" class="secondary" type="button">讀取雲端</button>
         <button id="globalSaveBtn" type="button">儲存並覆蓋同步</button>
         <button id="globalDeleteSnapBtn" class="danger" type="button">刪除此快照</button>
-        <button id="syncPullBtn" class="secondary" type="button">讀取雲端</button>
         <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
         <button id="printBtn" class="secondary" type="button">列印/PDF</button>
       </div>
@@ -70,12 +69,12 @@
       <p class="kpi-label" id="statusBar" style="margin:0 0 10px 0; min-height:18px;"></p>
 
       <nav class="tabs no-print" id="mainTabs">
-        <button type="button" class="secondary active-tab" data-view="overview">總覽</button>
-        <button type="button" class="secondary" data-view="bank">銀行戶口</button>
-        <button type="button" class="secondary" data-view="cards">信用卡戶口</button>
-        <button type="button" class="secondary" data-view="stocks">股票戶口</button>
-        <button type="button" class="secondary" data-view="property">物業</button>
-        <button type="button" class="secondary" data-view="bonds">債券</button>
+        <button type="button" class="secondary tab-overview active-tab" data-view="overview">總覽</button>
+        <button type="button" class="secondary tab-item" data-view="bank">銀行戶口</button>
+        <button type="button" class="secondary tab-item" data-view="cards">信用卡戶口</button>
+        <button type="button" class="secondary tab-item" data-view="stocks">股票戶口</button>
+        <button type="button" class="secondary tab-item" data-view="property">物業</button>
+        <button type="button" class="secondary tab-item" data-view="bonds">債券</button>
       </nav>
 
       <section id="view-overview" class="view-panel active">
@@ -132,8 +131,8 @@
             <table>
               <thead>
                 <tr>
-                  <th class="sticky-col sortable" style="min-width:162px" data-sort="bank:alias">戶口別名</th>
-                  <th class="sticky-col-2 sortable" style="min-width:96px" data-sort="bank:last4">尾數(4碼)</th>
+                  <th class="sticky-col bank-col-alias sortable" data-sort="bank:alias">戶口別名</th>
+                  <th class="sticky-col-2 bank-col-last4 sortable" data-sort="bank:last4">尾數(4碼)</th>
                   <th style="width:28px"></th>
                   <th class="sortable" data-sort="bank:bucket">類別</th>
                   <th class="sortable" data-sort="bank:ccy">幣種</th>
@@ -165,8 +164,10 @@
                   <th style="width:28px"></th>
                   <th class="sortable" data-sort="card:alias">卡別名</th>
                   <th class="sortable" data-sort="card:last4">尾數(4碼)</th>
-                  <th class="sortable" data-sort="card:dueDate">到期繳款日（自動順延假期）</th>
+                  <th class="sortable" data-sort="card:dueDate">到期繳款日</th>
+                  <th class="sortable" data-sort="card:repayDate">還款日</th>
                   <th class="sortable" data-sort="card:balance">總結欠 (HK$)</th>
+                  <th>已還款</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -178,7 +179,7 @@
           <div class="card-head"><h2>選定信用卡每月紀錄</h2></div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>截數日</th><th>卡別名</th><th>尾數</th><th>到期繳款日</th><th>總結欠 (HK$)</th></tr></thead>
+              <thead><tr><th>截數日</th><th>卡別名</th><th>尾數</th><th>到期繳款日</th><th>還款日</th><th>已還款</th><th>總結欠 (HK$)</th></tr></thead>
               <tbody id="cardHistoryBody"></tbody>
             </table>
           </div>
@@ -222,7 +223,8 @@
               <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted);">
                 <input type="checkbox" id="showZeroQtyCheckbox" /> 顯示持倉為 0 的股票
               </label>
-              <button type="button" class="secondary" id="fetchQuotesBtn">更新名稱/現價/前收市</button>
+              <button type="button" class="secondary" id="fetchQuotesBtn">更新現價</button>
+              <button type="button" class="secondary" id="fetchSnapQuotesBtn">更新截數日價</button>
               <button type="button" id="addEquityBtn">+ 新增手動持倉</button>
             </div>
           </div>
@@ -303,12 +305,78 @@
 
       <section id="view-property" class="view-panel">
         <div class="card">
-          <div class="card-head"><h2>物業估值與按揭本金</h2></div>
+          <div class="card-head"><h2>物業樓價、按揭成數與貸款本息</h2></div>
           <div class="form-grid">
-            <label>物業估值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" /></label>
+            <label>物業樓價 / 估值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" /></label>
+            <label>按揭成數 (%) <input type="number" step="0.1" min="0" max="100" inputmode="decimal" id="mortgageLtv" value="80" /></label>
+            <label>自動計算貸款額 (HK$) <input type="number" step="0.01" id="mortgageLoanAmount" readonly /></label>
             <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
           </div>
           <div class="kpi-grid" id="propertySummaryGrid" style="margin-top:14px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>還款表抓取（PDF / Excel / CSV / Google Sheet）</h2>
+            <span id="scheduleStatusBadge" class="kpi-label">尚未抓取還款表</span>
+          </div>
+          <p class="kpi-label" style="margin:0 0 10px 0;">僅於後台抓取每期應繳還款額（本金、利息）與繳款日，不會抓取或顯示戶口號碼、地址、姓名等敏感資料。</p>
+          <div class="form-grid">
+            <label>上載還款表檔案（.pdf / .xlsx / .xls / .csv）
+              <input type="file" id="scheduleFileInput" accept=".pdf,.xlsx,.xls,.csv" />
+            </label>
+            <label>或輸入 Google Sheet 連結
+              <input type="url" id="scheduleSheetUrl" placeholder="https://docs.google.com/spreadsheets/d/..." />
+            </label>
+          </div>
+          <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="parseScheduleBtn">抓取還款表資訊</button>
+            <button type="button" class="secondary" id="clearScheduleBtn">清除已抓取資料</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>兩位供款人設定與首期 Contribution</h2></div>
+          <div class="form-grid">
+            <label>供款人 1 名稱（自己） <input type="text" id="payer1Name" value="自己" /></label>
+            <label>供款人 1 首期 Contribution (HK$) <input type="number" step="0.01" inputmode="decimal" id="payer1DownPayment" value="0" /></label>
+            <label>供款人 2 名稱（另一人） <input type="text" id="payer2Name" value="另一人" /></label>
+            <label>供款人 2 首期 Contribution (HK$) <input type="number" step="0.01" inputmode="decimal" id="payer2DownPayment" value="0" /></label>
+          </div>
+          <div class="kpi-grid" id="contributionSummaryGrid" style="margin-top:14px;"></div>
+
+          <div class="slider-box">
+            <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+              <strong id="sliderPayer1Label">自己：50%</strong>
+              <span class="kpi-label">拖動調整預計每月各自供款比例</span>
+              <strong id="sliderPayer2Label">另一人：50%</strong>
+            </div>
+            <input type="range" id="contribRatioSlider" min="0" max="100" step="1" value="50" style="width:100%;" />
+            <div id="balanceProjectionText" class="projection-note"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>供款紀錄</h2>
+            <button type="button" id="addMortgagePaymentBtn">+ 新增供款紀錄</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>供款日期</th>
+                  <th>當月應繳總額</th>
+                  <th>本金部分</th>
+                  <th>利息部分</th>
+                  <th id="thPayer1Amt">自己供款</th>
+                  <th id="thPayer2Amt">另一人供款</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="mortgagePaymentsBody"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
