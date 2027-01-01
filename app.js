@@ -1,7 +1,8 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'hk_wealth_snapshots_v11';
+  const STORAGE_KEY = 'hk_wealth_snapshots_v12';
+  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v1';
   const API_URL_KEY = 'hk_wealth_api_url_v1';
   const AUTO_QUOTE_INTERVAL_MS = 5 * 60 * 1000;
   const COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#f59e0b', '#6366f1', '#14b8a6'];
@@ -32,6 +33,24 @@
   const safeStorageGet = key => { try { return localStorage.getItem(key) || ''; } catch { return ''; } };
   const safeStorageSet = (key, val) => { try { localStorage.setItem(key, val); } catch {} };
 
+  const defaultPropCfg = () => ({
+    ltv: 80,
+    payer1Name: '自己',
+    payer2Name: '另一人',
+    payer1DownPayment: 0,
+    payer2DownPayment: 0,
+    ratioPayer1: 50,
+    schedule: [],
+    payments: []
+  });
+
+  const loadPropCfg = () => {
+    try {
+      const parsed = JSON.parse(safeStorageGet(PROP_STORAGE_KEY) || '{}');
+      return { ...defaultPropCfg(), ...parsed };
+    } catch { return defaultPropCfg(); }
+  };
+
   const state = {
     snapshots: [],
     deposits: [],
@@ -41,6 +60,7 @@
     trades: [],
     dividends: [],
     quoteNames: {},
+    hkdToUsdRate: 0,
     apiUrl: safeStorageGet(API_URL_KEY),
     activeView: 'overview',
     bankFilter: '',
@@ -56,8 +76,11 @@
     quoteTimers: new Map(),
     pieRegions: new Map(),
     isFetchingQuotes: false,
-    isPulling: false
+    isPulling: false,
+    propCfg: loadPropCfg()
   };
+
+  const savePropCfg = () => safeStorageSet(PROP_STORAGE_KEY, JSON.stringify(state.propCfg));
 
   const $ = id => document.getElementById(id);
   const uid = () => 'r_' + Math.random().toString(36).slice(2, 9);
@@ -111,6 +134,10 @@
     return adjustDueDateBackward(localDateStr(new Date(y, m, Math.min(day, maxDay))));
   }
 
+  function isTruthy(val) {
+    return val === true || val === 'TRUE' || val === 'true' || val === 1 || val === '1';
+  }
+
   function dedupeByKey(arr, keyFn) {
     const map = new Map();
     (arr || []).forEach(item => {
@@ -135,13 +162,19 @@
     return eq ? Number(eq.fxRate) : 7.78;
   }
 
+  function getHkdToUsdRate(usdToHkdFallback) {
+    if (state.hkdToUsdRate > 0) return state.hkdToUsdRate;
+    const rate = Number(usdToHkdFallback || getDefaultUsdFx() || 7.78);
+    return rate > 0 ? 1 / rate : 1 / 7.78;
+  }
+
   function convertAmount(amount, fromCcy, toCcy, usdToHkd) {
     const f = String(fromCcy || 'HKD').toUpperCase();
     const t = String(toCcy || 'HKD').toUpperCase();
-    const rate = Number(usdToHkd) || 7.78;
+    const rate = Number(usdToHkd) || getDefaultUsdFx();
     if (f === t || t === 'DUAL') return Number(amount || 0);
     if (f === 'USD' && t === 'HKD') return Number(amount || 0) * rate;
-    if (f === 'HKD' && t === 'USD') return Number(amount || 0) / rate;
+    if (f === 'HKD' && t === 'USD') return Number(amount || 0) * getHkdToUsdRate(rate);
     return Number(amount || 0);
   }
 
@@ -201,7 +234,6 @@
 
     const out = [];
     const seen = new Set();
-
     Object.entries(pos).forEach(([key, p]) => {
       seen.add(key);
       const man = manualMap.get(key);
@@ -225,14 +257,13 @@
       if (e._origin === 'trade' && !hasAnyTrade[key]) return;
       out.push({ ...e, _origin: 'manual' });
     });
-
     return out;
   }
 
   function computeSnapshot(raw) {
     const snapDate = normalizeDateStr(raw.snapDate) || localDateStr();
     const deposits = dedupeDeposits((raw.deposits || []).map(d => ({ ...d, balance: Number(d.balance ?? d.closing ?? d.amount ?? 0) })));
-    const cards = dedupeCards((raw.cards || []).map(c => ({ ...c, dueDate: normalizeDateStr(c.dueDate) })));
+    const cards = dedupeCards((raw.cards || []).map(c => ({ ...c, dueDate: normalizeDateStr(c.dueDate), repayDate: normalizeDateStr(c.repayDate || ''), paid: isTruthy(c.paid) })));
     const brokerCash = dedupeBrokerCash(raw.brokerCash || []);
     const equities = dedupeEquities((raw.equities || []).map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase() })));
     const trades = dedupeTrades((raw.trades || []).map(t => ({ ...t, date: normalizeDateStr(t.date), ticker: String(t.ticker || '').trim().toUpperCase() })));
@@ -266,7 +297,7 @@
     const bondsVal = Number(raw.bondsVal || 0);
     const propertyVal = Number(raw.propertyVal || 0);
     const mortgageDebt = Number(raw.mortgageDebt || 0);
-    const cardDebt = cards.reduce((s, c) => s + Number(c.balance || 0), 0);
+    const cardDebt = cards.reduce((s, c) => s + (c.paid ? 0 : Number(c.balance || 0)), 0);
 
     const totalAssets = cashTotal + equitiesVal + bondsVal + propertyVal;
     const totalLiabilities = mortgageDebt + cardDebt;
@@ -368,10 +399,16 @@
       const ccy = String(d.ccy || 'HKD').toUpperCase();
       const rate = ccy === 'HKD' ? 1 : Number(d.fxRate || 1);
       const bal = Number(d.balance || 0);
+      const l4 = last4Only(d.last4);
       return `
         <tr draggable="true" data-drag-kind="d" data-row-id="${d.rowId}">
-          <td class="sticky-col"><input type="text" list="bankDatalist" style="width:142px" value="${d.alias || ''}" data-kind="d" data-id="${d.rowId}" data-f="alias" /></td>
-          <td class="sticky-col-2"><input type="text" inputmode="numeric" maxlength="4" style="width:74px" value="${last4Only(d.last4)}" data-kind="d" data-id="${d.rowId}" data-f="last4" /></td>
+          <td class="sticky-col bank-col-alias">
+            <input type="text" list="bankDatalist" style="width:136px" placeholder="戶口別名" value="${d.alias || ''}" data-kind="d" data-id="${d.rowId}" data-f="alias" />
+            <div class="mobile-only-last4">
+              <input type="text" inputmode="numeric" maxlength="4" style="width:90px" placeholder="尾數4碼" value="${l4}" data-kind="d" data-id="${d.rowId}" data-f="last4" />
+            </div>
+          </td>
+          <td class="sticky-col-2 bank-col-last4"><input type="text" inputmode="numeric" maxlength="4" style="width:74px" value="${l4}" data-kind="d" data-id="${d.rowId}" data-f="last4" /></td>
           <td class="drag-handle" title="拖曳排序">⋮⋮</td>
           <td><select data-kind="d" data-id="${d.rowId}" data-f="bucket">
             <option value="HKD_SAV" ${d.bucket==='HKD_SAV'?'selected':''}>港元活期</option>
@@ -400,18 +437,28 @@
         <td><input type="text" list="cardDatalist" value="${c.alias || ''}" data-kind="c" data-id="${c.rowId}" data-f="alias" /></td>
         <td><input type="text" inputmode="numeric" maxlength="4" style="width:70px" value="${last4Only(c.last4)}" data-kind="c" data-id="${c.rowId}" data-f="last4" /></td>
         <td><input type="date" value="${normalizeDateStr(c.dueDate)}" data-kind="c" data-id="${c.rowId}" data-f="dueDate" /></td>
+        <td><input type="date" value="${normalizeDateStr(c.repayDate || '')}" data-kind="c" data-id="${c.rowId}" data-f="repayDate" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:120px" value="${c.balance || 0}" data-kind="c" data-id="${c.rowId}" data-f="balance" /></td>
+        <td style="text-align:center;"><input type="checkbox" ${c.paid ? 'checked' : ''} data-kind="c" data-id="${c.rowId}" data-f="paid" title="已還款" /></td>
         <td><button type="button" class="secondary" data-del="c:${c.rowId}">移除</button></td>
       </tr>
     `).join('');
 
     const hist = [];
     state.snapshots.forEach(s => (s.cards || []).forEach(c => {
-      if (!state.cardFilter || c.alias === state.cardFilter) hist.push({ snapDate: normalizeDateStr(s.snapDate), ...c, dueDate: normalizeDateStr(c.dueDate) });
+      if (!state.cardFilter || c.alias === state.cardFilter) {
+        hist.push({
+          snapDate: normalizeDateStr(s.snapDate),
+          ...c,
+          dueDate: normalizeDateStr(c.dueDate),
+          repayDate: normalizeDateStr(c.repayDate || ''),
+          paid: isTruthy(c.paid)
+        });
+      }
     }));
     if ($('cardHistoryBody')) {
       $('cardHistoryBody').innerHTML = hist.reverse().map(h => `
-        <tr><td>${h.snapDate}</td><td>${h.alias || ''}</td><td>${last4Only(h.last4)}</td><td>${h.dueDate || ''}</td><td>${fmtHkd(h.balance)}</td></tr>
+        <tr><td>${h.snapDate}</td><td>${h.alias || ''}</td><td>${last4Only(h.last4)}</td><td>${h.dueDate || ''}</td><td>${h.repayDate || ''}</td><td>${h.paid ? '已還款' : '未還款'}</td><td>${fmtHkd(h.balance)}</td></tr>
       `).join('');
     }
   }
@@ -519,7 +566,8 @@
     });
 
     const totalMvHkd = hkTotalHkd + usTotalHkd;
-    const totalMvUsd = totalMvHkd / (avgUsdFx || 7.78);
+    const totalMvUsd = convertAmount(totalMvHkd, 'HKD', 'USD', avgUsdFx);
+    const hkTotalUsd = convertAmount(hkTotalHkd, 'HKD', 'USD', avgUsdFx);
     enriched.forEach(e => { e.pct = totalMvHkd > 0 ? (e.mvHkd / totalMvHkd) * 100 : 0; });
 
     const sortedEq = applySort(enriched, state.sortState.eq, (e, k) => {
@@ -531,9 +579,11 @@
       const totalCard = dispCcy === 'DUAL'
         ? `${fmtHkd(totalMvHkd)} / ${fmtUsd(totalMvUsd)}`
         : fmtCcy(convertAmount(totalMvHkd, 'HKD', dispCcy, avgUsdFx), dispCcy);
+      const hkCard = dispCcy === 'USD' ? fmtUsd(hkTotalUsd) : fmtHkd(hkTotalHkd);
+      const usCard = dispCcy === 'HKD' ? fmtHkd(usTotalHkd) : fmtUsd(usTotalUsd);
       $('equitySummaryGrid').innerHTML = [
-        ['港股總市值 (HKD)', fmtHkd(hkTotalHkd), ''],
-        ['美股總市值 (USD)', fmtUsd(usTotalUsd), ''],
+        [`港股總市值 (${dispCcy === 'USD' ? 'USD' : 'HKD'})`, hkCard, ''],
+        [`美股總市值 (${dispCcy === 'HKD' ? 'HKD' : 'USD'})`, usCard, ''],
         [`股票總市值 (${dispCcy === 'DUAL' ? 'HKD/USD' : dispCcy})`, totalCard, 'pos']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
@@ -613,16 +663,103 @@
     renderStockLedgerPanel();
   }
 
-  function renderPropertySummary() {
+  function renderPropertyView() {
     const pv = Number($('propertyVal')?.value || 0);
+    const ltv = Math.min(100, Math.max(0, Number($('mortgageLtv')?.value ?? state.propCfg.ltv ?? 80)));
+    state.propCfg.ltv = ltv;
+    const loanAmt = pv * (ltv / 100);
+    if ($('mortgageLoanAmount')) $('mortgageLoanAmount').value = loanAmt.toFixed(0);
+    const downPaymentTotal = Math.max(0, pv - loanAmt);
     const md = Number($('mortgageDebt')?.value || 0);
-    const eq = Math.max(0, pv - md);
+    const repaidPrincipal = Math.max(0, loanAmt - md);
+    const totalPrincipalPaid = downPaymentTotal + repaidPrincipal;
+
+    const totalSchedInterest = state.propCfg.schedule.reduce((s, r) => s + Number(r.interest || 0), 0);
+    const paidInterest = state.propCfg.payments.reduce((s, p) => s + Number(p.interest || 0), 0);
+    const remainingInterest = Math.max(0, totalSchedInterest - paidInterest);
+
+    if ($('scheduleStatusBadge')) {
+      $('scheduleStatusBadge').textContent = state.propCfg.schedule.length
+        ? `已抓取 ${state.propCfg.schedule.length} 期還款表`
+        : '尚未抓取還款表';
+    }
+
     if ($('propertySummaryGrid')) {
       $('propertySummaryGrid').innerHTML = [
-        ['物業估值 (HK$)', fmtHkd(pv), ''],
-        ['未償還按揭本金 (HK$)', fmtHkd(md), 'neg'],
-        ['已償還本金 / 淨權益 (HK$)', fmtHkd(eq), 'pos']
+        ['樓價 / 估值 (HK$)', fmtHkd(pv), ''],
+        ['貸款額 (HK$)', fmtHkd(loanAmt), ''],
+        ['本金數目（首期+已償還本金）', fmtHkd(totalPrincipalPaid), 'pos'],
+        ['利息數目（總利息-已償還利息）', fmtHkd(remainingInterest), 'neg']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
+    }
+
+    const p1Name = state.propCfg.payer1Name || '自己';
+    const p2Name = state.propCfg.payer2Name || '另一人';
+    if ($('thPayer1Amt')) $('thPayer1Amt').textContent = `${p1Name}供款`;
+    if ($('thPayer2Amt')) $('thPayer2Amt').textContent = `${p2Name}供款`;
+
+    const p1Down = Number(state.propCfg.payer1DownPayment || 0);
+    const p2Down = Number(state.propCfg.payer2DownPayment || 0);
+    const p1MonthlySum = state.propCfg.payments.reduce((s, p) => s + Number(p.payer1Amt || 0), 0);
+    const p2MonthlySum = state.propCfg.payments.reduce((s, p) => s + Number(p.payer2Amt || 0), 0);
+    const p1Total = p1Down + p1MonthlySum;
+    const p2Total = p2Down + p2MonthlySum;
+    const grand = p1Total + p2Total;
+    const p1Pct = grand > 0 ? (p1Total / grand) * 100 : 50;
+    const p2Pct = grand > 0 ? (p2Total / grand) * 100 : 50;
+
+    if ($('contributionSummaryGrid')) {
+      $('contributionSummaryGrid').innerHTML = [
+        [`${p1Name} 累計總供款`, `${fmtHkd(p1Total)} (${p1Pct.toFixed(1)}%)`, ''],
+        [`${p2Name} 累計總供款`, `${fmtHkd(p2Total)} (${p2Pct.toFixed(1)}%)`, ''],
+        ['兩人差距 (50:50 目標)', fmtHkd(Math.abs(p1Total - p2Total)), '']
+      ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
+    }
+
+    const ratio1 = Number(state.propCfg.ratioPayer1 ?? 50);
+    const ratio2 = 100 - ratio1;
+    if ($('sliderPayer1Label')) $('sliderPayer1Label').textContent = `${p1Name}：${ratio1}%`;
+    if ($('sliderPayer2Label')) $('sliderPayer2Label').textContent = `${p2Name}：${ratio2}%`;
+    if ($('contribRatioSlider')) $('contribRatioSlider').value = ratio1;
+
+    const avgMonthlyPayment = state.propCfg.schedule.length
+      ? Number(state.propCfg.schedule[0].payment || 0)
+      : (state.propCfg.payments.length ? Number(state.propCfg.payments[state.propCfg.payments.length - 1].payment || 0) : 0);
+
+    const diff = p1Total - p2Total;
+    const monthlyDelta = avgMonthlyPayment * ((ratio1 - ratio2) / 100);
+    const projEl = $('balanceProjectionText');
+    if (projEl) {
+      if (Math.abs(diff) < 1) {
+        projEl.textContent = '目前雙方 Contribution 已達 50:50 平衡。';
+        projEl.className = 'projection-note pos';
+      } else if (avgMonthlyPayment <= 0) {
+        projEl.textContent = '請先抓取還款表或新增一筆供款紀錄以估算每月還款額。';
+        projEl.className = 'projection-note';
+      } else if ((diff > 0 && monthlyDelta >= 0) || (diff < 0 && monthlyDelta <= 0)) {
+        projEl.textContent = '無法平衡：按目前拉桿比例，雙方差距將會持續擴大或維持不變。';
+        projEl.className = 'projection-note neg';
+      } else {
+        const months = Math.ceil(Math.abs(diff) / Math.abs(monthlyDelta));
+        const targetDt = new Date();
+        targetDt.setMonth(targetDt.getMonth() + months);
+        projEl.textContent = `預計約 ${months} 個月後（${targetDt.getFullYear()}年${targetDt.getMonth() + 1}月）達至 50:50 平衡。`;
+        projEl.className = 'projection-note pos';
+      }
+    }
+
+    if ($('mortgagePaymentsBody')) {
+      $('mortgagePaymentsBody').innerHTML = state.propCfg.payments.map(p => `
+        <tr>
+          <td><input type="date" value="${normalizeDateStr(p.date)}" data-pkind="mp" data-id="${p.rowId}" data-f="date" /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:100px" value="${p.payment || 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.principal || 0}" data-pkind="mp" data-id="${p.rowId}" data-f="principal" /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.interest || 0}" data-pkind="mp" data-id="${p.rowId}" data-f="interest" /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:100px" value="${p.payer1Amt || 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer1Amt" /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:100px" value="${p.payer2Amt || 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer2Amt" /></td>
+          <td><button type="button" class="secondary" data-del="mp:${p.rowId}">移除</button></td>
+        </tr>
+      `).join('');
     }
   }
 
@@ -643,14 +780,20 @@
     const growth = pm && pm.netWorth !== 0 ? (((lm.netWorth - pm.netWorth) / Math.abs(pm.netWorth)) * 100).toFixed(2) + '%' : '—';
 
     if ($('kpiGrid')) {
-      const stockKpi = dispCcy === 'DUAL' ? `${fmtHkd(latest.equitiesVal)} / ${fmtUsd(latest.equitiesVal / (usdFx || 7.78))}` : fmtCcy(convertAmount(latest.equitiesVal, 'HKD', overviewCcy, usdFx), overviewCcy);
+      const stockKpi = dispCcy === 'DUAL'
+        ? `${fmtHkd(latest.equitiesVal)} / ${fmtUsd(convertAmount(latest.equitiesVal, 'HKD', 'USD', usdFx))}`
+        : fmtCcy(convertAmount(latest.equitiesVal, 'HKD', overviewCcy, usdFx), overviewCcy);
+      const hkUsKpi = dispCcy === 'DUAL'
+        ? `${fmtHkd(latest.equitiesHkVal)} / ${fmtUsd(latest.equitiesUsValUsd)} (${fmtHkd(latest.equitiesUsVal)})`
+        : `${fmtHkd(latest.equitiesHkVal)} / ${fmtUsd(latest.equitiesUsValUsd)}`;
+
       $('kpiGrid').innerHTML = [
         ['最新淨資產', fmtCcy(convertAmount(lm.netWorth, 'HKD', overviewCcy, usdFx), overviewCcy), lm.netWorth >= 0 ? 'pos' : 'neg'],
         ['總資產', fmtCcy(convertAmount(lm.totalAssets, 'HKD', overviewCcy, usdFx), overviewCcy), ''],
         ['總負債', fmtCcy(convertAmount(lm.totalLiabilities, 'HKD', overviewCcy, usdFx), overviewCcy), 'neg'],
         ['按月增長', growth, ''],
         ['股票現值（HK+US）', stockKpi, ''],
-        ['港股 / 美股現值', `${fmtHkd(latest.equitiesHkVal)} / ${fmtUsd(latest.equitiesUsValUsd)}`, ''],
+        ['港股 / 美股現值', hkUsKpi, ''],
         ['物業估值', fmtCcy(convertAmount(latest.propertyVal, 'HKD', overviewCcy, usdFx), overviewCcy), ''],
         ['債券資產', fmtCcy(convertAmount(latest.bondsVal, 'HKD', overviewCcy, usdFx), overviewCcy), '']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
@@ -723,7 +866,7 @@
     renderBankView();
     renderCardsView();
     renderStocksView();
-    renderPropertySummary();
+    renderPropertyView();
   }
 
   function collectSnapshot() {
@@ -733,9 +876,9 @@
       propertyVal: Number($('propertyVal')?.value || 0),
       bondsVal: Number($('bondsVal')?.value || 0),
       mortgageDebt: Number($('mortgageDebt')?.value || 0),
-      notes: ($('snapNotes')?.value || '').trim(),
+      notes: '',
       deposits: dedupeDeposits(state.deposits.map(d => ({ ...d, balance: Number(d.balance || 0), closing: Number(d.balance || 0), amount: Number(d.balance || 0) }))),
-      cards: dedupeCards(state.cards.map(c => ({ ...c, dueDate: normalizeDateStr(c.dueDate) }))),
+      cards: dedupeCards(state.cards.map(c => ({ ...c, dueDate: normalizeDateStr(c.dueDate), repayDate: normalizeDateStr(c.repayDate || ''), paid: Boolean(c.paid) }))),
       brokerCash: dedupeBrokerCash(state.brokerCash),
       equities: dedupeEquities(state.equities.map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase() }))),
       trades: dedupeTrades(state.trades.map(t => ({ ...t, date: normalizeDateStr(t.date), ticker: String(t.ticker || '').trim().toUpperCase() }))),
@@ -744,6 +887,7 @@
   }
 
   async function saveAndSync() {
+    savePropCfg();
     const snap = collectSnapshot();
     const idx = state.snapshots.findIndex(x => normalizeDateStr(x.snapDate) === snap.snapDate);
     if (idx >= 0) state.snapshots[idx] = snap; else state.snapshots.push(snap);
@@ -859,7 +1003,6 @@
         $('propertyVal').value = latest.propertyVal || 0;
         $('bondsVal').value = latest.bondsVal || 0;
         $('mortgageDebt').value = latest.mortgageDebt || 0;
-        $('snapNotes').value = latest.notes || '';
         state.deposits = dedupeDeposits(latest.deposits);
         state.cards = dedupeCards(latest.cards);
         state.brokerCash = dedupeBrokerCash(latest.brokerCash);
@@ -868,9 +1011,10 @@
         state.dividends = dedupeDividends(latest.dividends);
       }
       safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
+      await fetchHkdToUsdRate();
       renderAll();
       setSyncBadge('已同步');
-      setStatus(`已從雲端讀取 ${state.snapshots.length} 筆快照（含封存分頁）。`);
+      setStatus(`已從雲端讀取 ${state.snapshots.length} 筆快照。`);
     } catch (err) {
       setSyncBadge('讀取失敗');
       setStatus(`讀取失敗：${err.message}`);
@@ -879,25 +1023,32 @@
     }
   }
 
+  async function fetchHkdToUsdRate() {
+    if (!state.apiUrl) return;
+    const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
+    try {
+      const res = await fetch(`${state.apiUrl}?action=fxRate&from=HKD&to=USD&date=${encodeURIComponent(d)}`);
+      const data = await res.json();
+      if (typeof data.rate === 'number' && data.rate > 0) state.hkdToUsdRate = data.rate;
+    } catch {}
+  }
+
   async function fetchSingleFx(ccy, rowId = null) {
     if (!state.apiUrl) return;
     const code = String(ccy || 'HKD').toUpperCase();
     if (code === 'HKD') {
       state.deposits.forEach(x => { if (!rowId || x.rowId === rowId) x.fxRate = 1; });
-      renderBankView();
-      renderOverview();
-      return;
+      renderBankView(); renderOverview(); return;
     }
     const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
     try {
-      const res = await fetch(`${state.apiUrl}?action=fxRate&ccy=${encodeURIComponent(code)}&date=${encodeURIComponent(d)}`);
+      const res = await fetch(`${state.apiUrl}?action=fxRate&from=${encodeURIComponent(code)}&to=HKD&date=${encodeURIComponent(d)}`);
       const data = await res.json();
       if (typeof data.rate === 'number') {
         state.deposits.forEach(x => {
           if (String(x.ccy || 'HKD').toUpperCase() === code && (!rowId || x.rowId === rowId)) x.fxRate = data.rate;
         });
-        renderBankView();
-        renderOverview();
+        renderBankView(); renderOverview();
       }
     } catch {}
   }
@@ -906,17 +1057,20 @@
     if (!state.apiUrl) return setStatus('請先填寫 Web App URL。');
     const ccys = [...new Set(state.deposits.map(x => String(x.ccy || 'HKD').toUpperCase()).filter(c => c !== 'HKD'))];
     for (const ccy of ccys) await fetchSingleFx(ccy);
-    setStatus('已更新銀行戶口匯率。');
+    await fetchHkdToUsdRate();
+    renderAll();
+    setStatus('已更新銀行戶口與 HKD→USD 匯率。');
   }
 
-  async function fetchSingleQuote(market, ticker, shouldRender = true) {
+  async function fetchSingleQuote(market, ticker, mode = 'live', shouldRender = true) {
     if (!state.apiUrl) return;
     const clean = String(ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
     if (!clean) return;
     const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
     try {
-      const res = await fetch(`${state.apiUrl}?action=stockQuote&market=${encodeURIComponent(market)}&ticker=${encodeURIComponent(clean)}&date=${encodeURIComponent(d)}`);
+      const res = await fetch(`${state.apiUrl}?action=stockQuote&market=${encodeURIComponent(market)}&ticker=${encodeURIComponent(clean)}&date=${encodeURIComponent(d)}&mode=${encodeURIComponent(mode)}`);
       const data = await res.json();
+      if (typeof data.hkdToUsd === 'number' && data.hkdToUsd > 0) state.hkdToUsdRate = data.hkdToUsd;
       if (data.name) state.quoteNames[clean] = data.name;
       const idx = state.equities.findIndex(x => String(x.ticker).trim().toUpperCase() === clean && String(x.market || 'HK').toUpperCase() === market);
       const patch = {
@@ -935,19 +1089,16 @@
           _origin: 'manual'
         });
       }
-      if (shouldRender) {
-        renderStocksView();
-        renderOverview();
-      }
+      if (shouldRender) { renderStocksView(); renderOverview(); }
     } catch {}
   }
 
   function scheduleQuoteFetch(market, ticker, rowKey) {
     clearTimeout(state.quoteTimers.get(rowKey));
-    state.quoteTimers.set(rowKey, setTimeout(() => fetchSingleQuote(market, ticker, true), 600));
+    state.quoteTimers.set(rowKey, setTimeout(() => fetchSingleQuote(market, ticker, 'live', true), 600));
   }
 
-  async function fetchQuotes(silent = false) {
+  async function fetchQuotes(mode = 'live', silent = false) {
     if (!state.apiUrl) {
       if (!silent) setStatus('請先填寫 Web App URL。');
       return;
@@ -955,18 +1106,62 @@
     if (state.isFetchingQuotes) return;
     state.isFetchingQuotes = true;
     try {
+      await fetchHkdToUsdRate();
       const merged = getMergedEquities(state.equities, state.trades);
       const concurrency = 3;
       for (let i = 0; i < merged.length; i += concurrency) {
         const chunk = merged.slice(i, i + concurrency);
-        await Promise.all(chunk.map(e => fetchSingleQuote(e.market, e.ticker, false)));
+        await Promise.all(chunk.map(e => fetchSingleQuote(e.market, e.ticker, mode, false)));
       }
       renderStocksView();
       renderOverview();
-      if (!silent) setStatus('已更新股票名稱、現價與前收市。');
+      if (!silent) setStatus(mode === 'snapshot' ? '已更新至截數日收市價／最新價。' : '已更新股票現價。');
     } finally {
       state.isFetchingQuotes = false;
     }
+  }
+
+  async function parseMortgageSchedule() {
+    if (!state.apiUrl) return setStatus('請先填寫 Web App URL 以便後台抓取還款表。');
+    const sheetUrl = ($('scheduleSheetUrl')?.value || '').trim();
+    const file = $('scheduleFileInput')?.files?.[0];
+    if (!sheetUrl && !file) return setStatus('請先上載 PDF/Excel/CSV 檔案或填入 Google Sheet 連結。');
+
+    const payload = { action: 'parseMortgageSchedule', sheetUrl };
+    if (file) {
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      payload.fileName = file.name;
+      payload.mimeType = file.type;
+      payload.fileBase64 = base64;
+    }
+
+    try {
+      setStatus('正在後台抓取還款表資訊...');
+      const res = await fetch(state.apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '解析失敗');
+      state.propCfg.schedule = Array.isArray(data.schedule) ? data.schedule : [];
+      savePropCfg();
+      renderPropertyView();
+      setStatus(`已抓取 ${state.propCfg.schedule.length} 期還款表（敏感資訊已自動過濾）。`);
+    } catch (err) {
+      setStatus(`抓取還款表失敗：${err.message}`);
+    }
+  }
+
+  function findScheduleForMonth(dateStr) {
+    const ym = normalizeDateStr(dateStr).slice(0, 7);
+    if (!ym) return null;
+    return state.propCfg.schedule.find(r => normalizeDateStr(r.dueDate).slice(0, 7) === ym) || null;
   }
 
   function toggleDrawer(forceState) {
@@ -1018,6 +1213,7 @@
         if (k === 'e') state.equities = state.equities.filter(x => x.rowId !== id);
         if (k === 't') state.trades = state.trades.filter(x => x.rowId !== id);
         if (k === 'v') state.dividends = state.dividends.filter(x => x.rowId !== id);
+        if (k === 'mp') { state.propCfg.payments = state.propCfg.payments.filter(x => x.rowId !== id); savePropCfg(); }
         renderAll();
         return;
       }
@@ -1031,7 +1227,6 @@
         $('propertyVal').value = s.propertyVal || 0;
         $('bondsVal').value = s.bondsVal || 0;
         $('mortgageDebt').value = s.mortgageDebt || 0;
-        $('snapNotes').value = s.notes || '';
         state.deposits = dedupeDeposits(s.deposits || []);
         state.cards = dedupeCards(s.cards || []);
         state.brokerCash = dedupeBrokerCash(s.brokerCash || []);
@@ -1051,7 +1246,7 @@
 
     document.addEventListener('focusin', e => {
       const inp = e.target;
-      if (inp?.tagName === 'INPUT' && inp.type === 'number' && Number(inp.value) === 0) {
+      if (inp?.tagName === 'INPUT' && inp.type === 'number' && !inp.readOnly && Number(inp.value) === 0) {
         inp.dataset.zeroCleared = '1';
         inp.value = '';
       }
@@ -1119,13 +1314,38 @@
 
     document.addEventListener('input', e => {
       const t = e.target;
+      if (t?.dataset?.pkind === 'mp') {
+        const p = state.propCfg.payments.find(x => x.rowId === t.dataset.id);
+        if (!p) return;
+        const f = t.dataset.f;
+        p[f] = f === 'date' ? normalizeDateStr(t.value) : Number(t.value || 0);
+        if (f === 'date') {
+          const matched = findScheduleForMonth(p.date);
+          if (matched) {
+            p.payment = matched.payment;
+            p.principal = matched.principal;
+            p.interest = matched.interest;
+          }
+        }
+        savePropCfg();
+        renderPropertyView();
+        return;
+      }
       if (!t?.dataset?.kind) return;
       const map = { d: state.deposits, c: state.cards, b: state.brokerCash, e: state.equities, t: state.trades, v: state.dividends };
       const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
       if (!row) return;
       const f = t.dataset.f;
+      if (t.type === 'checkbox') {
+        row[f] = t.checked;
+        if (t.dataset.kind === 'c' && f === 'paid' && t.checked && !row.repayDate) {
+          row.repayDate = normalizeDateStr($('snapDate')?.value) || localDateStr();
+        }
+        renderAll();
+        return;
+      }
       const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross'];
-      row[f] = f === 'last4' ? last4Only(t.value) : (numFields.includes(f) ? Number(t.value || 0) : (f === 'ticker' ? String(t.value).trim().toUpperCase() : (['date','dueDate'].includes(f) ? normalizeDateStr(t.value) : t.value)));
+      row[f] = f === 'last4' ? last4Only(t.value) : (numFields.includes(f) ? Number(t.value || 0) : (f === 'ticker' ? String(t.value).trim().toUpperCase() : (['date','dueDate','repayDate'].includes(f) ? normalizeDateStr(t.value) : t.value)));
 
       if (t.dataset.kind === 'd') {
         const ccy = String(row.ccy || 'HKD').toUpperCase();
@@ -1140,6 +1360,7 @@
 
     document.addEventListener('change', e => {
       const t = e.target;
+      if (t?.dataset?.pkind === 'mp') { savePropCfg(); renderPropertyView(); return; }
       if (!t?.dataset?.kind) return;
       const map = { d: state.deposits, c: state.cards, b: state.brokerCash, e: state.equities, t: state.trades, v: state.dividends };
       const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
@@ -1157,12 +1378,33 @@
       renderAll();
     });
 
-    $('propertyVal')?.addEventListener('input', renderPropertySummary);
-    $('mortgageDebt')?.addEventListener('input', renderPropertySummary);
-    $('closeLedgerBtn')?.addEventListener('click', () => { state.selectedLedgerKey = null; renderStockLedgerPanel(); });
+    ['propertyVal','mortgageLtv','mortgageDebt'].forEach(id => $(id)?.addEventListener('input', renderPropertyView));
+    $('payer1Name')?.addEventListener('input', e => { state.propCfg.payer1Name = e.target.value; savePropCfg(); renderPropertyView(); });
+    $('payer2Name')?.addEventListener('input', e => { state.propCfg.payer2Name = e.target.value; savePropCfg(); renderPropertyView(); });
+    $('payer1DownPayment')?.addEventListener('input', e => { state.propCfg.payer1DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertyView(); });
+    $('payer2DownPayment')?.addEventListener('input', e => { state.propCfg.payer2DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertyView(); });
+    $('contribRatioSlider')?.addEventListener('input', e => { state.propCfg.ratioPayer1 = Number(e.target.value); savePropCfg(); renderPropertyView(); });
+    $('parseScheduleBtn')?.addEventListener('click', parseMortgageSchedule);
+    $('clearScheduleBtn')?.addEventListener('click', () => { state.propCfg.schedule = []; savePropCfg(); renderPropertyView(); setStatus('已清除還款表資料。'); });
+    $('addMortgagePaymentBtn')?.addEventListener('click', () => {
+      const dateStr = normalizeDateStr($('snapDate')?.value) || localDateStr();
+      const m = findScheduleForMonth(dateStr);
+      state.propCfg.payments.push({
+        rowId: uid(),
+        date: dateStr,
+        payment: m ? m.payment : 0,
+        principal: m ? m.principal : 0,
+        interest: m ? m.interest : 0,
+        payer1Amt: 0,
+        payer2Amt: 0
+      });
+      savePropCfg();
+      renderPropertyView();
+    });
 
+    $('closeLedgerBtn')?.addEventListener('click', () => { state.selectedLedgerKey = null; renderStockLedgerPanel(); });
     $('addDepositBtn')?.addEventListener('click', () => { state.deposits.push({ rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', balance: 0, fxRate: 1 }); renderAll(); });
-    $('addCardBtn')?.addEventListener('click', () => { state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', balance: 0 }); renderAll(); });
+    $('addCardBtn')?.addEventListener('click', () => { state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', repayDate: '', paid: false, balance: 0 }); renderAll(); });
     $('addBrokerCashBtn')?.addEventListener('click', () => { state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: 7.78 }); renderAll(); });
     $('addEquityBtn')?.addEventListener('click', () => {
       state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', name: '', shares: 0, avgCost: 0, price: 0, prevClose: 0, fxRate: 1, _origin: 'manual' });
@@ -1173,7 +1415,6 @@
 
     $('resetFormBtn')?.addEventListener('click', () => {
       ['propertyVal','bondsVal','mortgageDebt'].forEach(id => { if ($(id)) $(id).value = 0; });
-      if ($('snapNotes')) $('snapNotes').value = '';
       state.deposits = []; state.cards = []; state.brokerCash = []; state.equities = []; state.trades = []; state.dividends = [];
       state.selectedLedgerKey = null;
       renderAll();
@@ -1184,12 +1425,17 @@
     $('snapshotForm')?.addEventListener('submit', e => { e.preventDefault(); saveAndSync(); });
     $('syncPullBtn')?.addEventListener('click', () => pullFromSheet(false));
     $('fetchFxBtn')?.addEventListener('click', fetchFxRates);
-    $('fetchQuotesBtn')?.addEventListener('click', () => fetchQuotes(false));
+    $('fetchQuotesBtn')?.addEventListener('click', () => fetchQuotes('live', false));
+    $('fetchSnapQuotesBtn')?.addEventListener('click', () => fetchQuotes('snapshot', false));
     $('bankFilterSelect')?.addEventListener('change', e => { state.bankFilter = e.target.value; renderBankView(); });
     $('cardFilterSelect')?.addEventListener('change', e => { state.cardFilter = e.target.value; renderCardsView(); });
     $('brokerFilterSelect')?.addEventListener('change', e => { state.brokerFilter = e.target.value; renderStocksView(); });
     $('showZeroQtyCheckbox')?.addEventListener('change', e => { state.showZeroQty = Boolean(e.target.checked); renderStocksView(); });
-    $('equityDisplayCcy')?.addEventListener('change', e => { state.equityDisplayCcy = e.target.value; renderAll(); });
+    $('equityDisplayCcy')?.addEventListener('change', async e => {
+      state.equityDisplayCcy = e.target.value;
+      if (state.equityDisplayCcy === 'USD' && state.apiUrl) await fetchHkdToUsdRate();
+      renderAll();
+    });
     $('globalModeSelect')?.addEventListener('change', renderOverview);
     $('snapshotPicker')?.addEventListener('change', e => {
       if (!e.target.value) return;
@@ -1198,7 +1444,7 @@
     $('printBtn')?.addEventListener('click', () => window.print());
     $('exportCsvBtn')?.addEventListener('click', () => {
       const mode = $('globalModeSelect')?.value || 'include_equity';
-      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsValUsd','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth','notes'];
+      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsValUsd','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth'];
       const csv = [
         cols.join(','),
         ...state.snapshots.map(s => {
@@ -1221,7 +1467,13 @@
   try {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
     if ($('tzBadge')) $('tzBadge').textContent = SYS_TZ;
-    const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v10') || safeStorageGet('hk_wealth_snapshots_v9');
+    if ($('mortgageLtv')) $('mortgageLtv').value = state.propCfg.ltv ?? 80;
+    if ($('payer1Name')) $('payer1Name').value = state.propCfg.payer1Name || '自己';
+    if ($('payer2Name')) $('payer2Name').value = state.propCfg.payer2Name || '另一人';
+    if ($('payer1DownPayment')) $('payer1DownPayment').value = state.propCfg.payer1DownPayment || 0;
+    if ($('payer2DownPayment')) $('payer2DownPayment').value = state.propCfg.payer2DownPayment || 0;
+
+    const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v11') || safeStorageGet('hk_wealth_snapshots_v10');
     state.snapshots = raw ? JSON.parse(raw).map(computeSnapshot) : [];
     const latest = state.snapshots[state.snapshots.length - 1];
     if (latest) {
@@ -1229,7 +1481,6 @@
       $('propertyVal').value = latest.propertyVal || 0;
       $('bondsVal').value = latest.bondsVal || 0;
       $('mortgageDebt').value = latest.mortgageDebt || 0;
-      $('snapNotes').value = latest.notes || '';
       state.deposits = dedupeDeposits(latest.deposits);
       state.cards = dedupeCards(latest.cards);
       state.brokerCash = dedupeBrokerCash(latest.brokerCash);
@@ -1245,7 +1496,7 @@
     if (state.apiUrl) pullFromSheet(true);
     setInterval(() => {
       if (document.visibilityState === 'visible' && state.apiUrl) {
-        fetchQuotes(true);
+        fetchQuotes('live', true);
       }
     }, AUTO_QUOTE_INTERVAL_MS);
   } catch (err) {
