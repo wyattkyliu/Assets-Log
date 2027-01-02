@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hk-wealth-v13';
+const CACHE_NAME = 'hk-wealth-v14';
 const ASSETS = [
   './',
   './index.html',
