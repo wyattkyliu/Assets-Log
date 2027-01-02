@@ -4,6 +4,9 @@
   const STORAGE_KEY = 'hk_wealth_snapshots_v12';
   const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v1';
   const API_URL_KEY = 'hk_wealth_api_url_v1';
+  const FX_CACHE_KEY = 'hk_wealth_fx_cache_v1';
+  const HOLIDAY_CACHE_KEY = 'hk_wealth_holidays_v1';
+  const OFFLINE_FALLBACK_USD_HKD = 7.78;
   const AUTO_QUOTE_INTERVAL_MS = 5 * 60 * 1000;
   const COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#f59e0b', '#6366f1', '#14b8a6'];
   const FX_CURRENCIES = ['HKD', 'USD', 'CNY', 'JPY', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'CHF', 'NZD'];
@@ -18,11 +21,6 @@
   };
 
   const SYS_TZ = detectTimeZone();
-
-  const HK_HOLIDAYS = new Set([
-    '2026-01-01','2026-02-17','2026-02-18','2026-02-19','2026-04-03','2026-04-04','2026-04-06','2026-04-07','2026-05-01','2026-05-25','2026-06-19','2026-07-01','2026-09-26','2026-10-01','2026-10-19','2026-12-25','2026-12-26',
-    '2027-01-01','2027-02-06','2027-02-08','2027-02-09','2027-03-26','2027-03-27','2027-03-29','2027-04-05','2027-05-01','2027-05-13','2027-06-09','2027-07-01','2027-09-16','2027-10-01','2027-10-08','2027-12-25','2027-12-27'
-  ]);
 
   const MODE_LABELS = {
     include_equity: '含物業（已償還本金/淨權益）',
@@ -41,6 +39,53 @@
   const safeJsonParse = (raw, fallback) => {
     if (!raw) return fallback;
     try { return JSON.parse(raw); } catch { return fallback; }
+  };
+
+  const loadHolidaySet = () => {
+    const cached = safeJsonParse(safeStorageGet(HOLIDAY_CACHE_KEY), {});
+    const dates = Array.isArray(cached?.dates) ? cached.dates : [];
+    return new Set(dates.map(d => String(d || '').trim()).filter(Boolean));
+  };
+
+  const loadFxCache = () => {
+    const cached = safeJsonParse(safeStorageGet(FX_CACHE_KEY), {});
+    return cached && typeof cached === 'object' ? cached : {};
+  };
+
+  const saveFxCacheEntry = (from, to, date, rate) => {
+    const f = String(from || '').toUpperCase();
+    const t = String(to || '').toUpperCase();
+    const d = normalizeDateStr(date) || localDateStr();
+    const n = Number(rate);
+    if (!f || !t || !isFinite(n) || n <= 0) return;
+    const cache = loadFxCache();
+    const pairKey = `${f}_${t}`;
+    cache[pairKey] = cache[pairKey] || { latest: n, byDate: {} };
+    cache[pairKey].latest = n;
+    cache[pairKey].byDate[d] = n;
+    safeStorageSet(FX_CACHE_KEY, JSON.stringify(cache));
+  };
+
+  const getCachedFxRate = (from, to, date) => {
+    const f = String(from || '').toUpperCase();
+    const t = String(to || '').toUpperCase();
+    if (f === t) return { rate: 1, date: normalizeDateStr(date) || localDateStr(), source: 'same' };
+    const cache = loadFxCache();
+    const entry = cache[`${f}_${t}`];
+    if (!entry) return null;
+    const targetDate = normalizeDateStr(date) || localDateStr();
+    if (entry.byDate && entry.byDate[targetDate]) {
+      return { rate: Number(entry.byDate[targetDate]), date: targetDate, source: 'cache_exact' };
+    }
+    const datedKeys = Object.keys(entry.byDate || {}).filter(k => k <= targetDate).sort();
+    if (datedKeys.length) {
+      const k = datedKeys[datedKeys.length - 1];
+      return { rate: Number(entry.byDate[k]), date: k, source: 'cache_prev' };
+    }
+    if (Number(entry.latest) > 0) {
+      return { rate: Number(entry.latest), date: 'latest', source: 'cache_latest' };
+    }
+    return null;
   };
 
   const defaultPropCfg = () => ({
@@ -74,6 +119,7 @@
     trades: [],
     dividends: [],
     quoteNames: {},
+    hkHolidays: loadHolidaySet(),
     hkdToUsdRate: 0,
     apiUrl: safeStorageGet(API_URL_KEY),
     activeView: 'overview',
@@ -108,11 +154,16 @@
   const setStatus = msg => { const el = $('statusBar'); if (el) el.textContent = msg; };
   const setSyncBadge = msg => { const el = $('syncBadge'); if (el) el.textContent = msg; };
 
-  function sanitizeUsdToHkd(fx) {
+  function sanitizeUsdToHkd(fx, allowOfflineFallback = false) {
     const n = Number(fx);
-    if (!isFinite(n) || n <= 0) return 7.78;
-    if (n > 0.08 && n < 0.35) return Number((1 / n).toFixed(4));
-    return n;
+    if (isFinite(n) && n > 0) {
+      if (n > 0.08 && n < 0.35) return Number((1 / n).toFixed(4));
+      return n;
+    }
+    const cached = getCachedFxRate('USD', 'HKD', normalizeDateStr($('snapDate')?.value) || localDateStr());
+    if (cached && cached.rate > 0) return Number(cached.rate);
+    if (allowOfflineFallback) return OFFLINE_FALLBACK_USD_HKD;
+    return 0;
   }
 
   function localDateStr(dateObj = new Date()) {
@@ -143,7 +194,7 @@
     const [y, m, day] = clean.split('-').map(Number);
     const dt = new Date(y, m - 1, day);
     let guard = 0;
-    while ((dt.getDay() === 0 || HK_HOLIDAYS.has(localDateStr(dt))) && guard < 14) {
+    while ((dt.getDay() === 0 || state.hkHolidays.has(localDateStr(dt))) && guard < 14) {
       dt.setDate(dt.getDate() - 1);
       guard++;
     }
@@ -183,21 +234,22 @@
 
   function getDefaultUsdFx() {
     const bc = state.brokerCash.find(b => Number(b.usdFx) > 0);
-    if (bc) return sanitizeUsdToHkd(bc.usdFx);
+    if (bc) return sanitizeUsdToHkd(bc.usdFx, true);
     const eq = state.equities.find(e => String(e.market).toUpperCase() === 'US' && Number(e.fxRate) > 0);
-    return eq ? sanitizeUsdToHkd(eq.fxRate) : 7.78;
+    if (eq) return sanitizeUsdToHkd(eq.fxRate, true);
+    return sanitizeUsdToHkd(0, true);
   }
 
   function getHkdToUsdRate(usdToHkdFallback) {
     if (state.hkdToUsdRate > 0 && state.hkdToUsdRate < 0.5) return state.hkdToUsdRate;
-    const rate = sanitizeUsdToHkd(usdToHkdFallback || getDefaultUsdFx() || 7.78);
+    const rate = sanitizeUsdToHkd(usdToHkdFallback || getDefaultUsdFx(), true);
     return 1 / rate;
   }
 
   function convertAmount(amount, fromCcy, toCcy, usdToHkd) {
     const f = String(fromCcy || 'HKD').toUpperCase();
     const t = String(toCcy || 'HKD').toUpperCase();
-    const rate = sanitizeUsdToHkd(usdToHkd || getDefaultUsdFx());
+    const rate = sanitizeUsdToHkd(usdToHkd || getDefaultUsdFx(), true);
     if (f === t || t === 'DUAL') return Number(amount || 0);
     if (f === 'USD' && t === 'HKD') return Number(amount || 0) * rate;
     if (f === 'HKD' && t === 'USD') return Number(amount || 0) * getHkdToUsdRate(rate);
@@ -290,7 +342,7 @@
       if (!ticker) return;
       const type = String(d.type || 'CASH').toUpperCase();
       const ccy = String(d.ccy || 'HKD').toUpperCase();
-      const fx = sanitizeUsdToHkd(eqFxMap[ticker] || fallbackFx);
+      const fx = sanitizeUsdToHkd(eqFxMap[ticker] || fallbackFx, true);
       const fee = Number(d.fee || 0);
       divFeeHkd[ticker] = (divFeeHkd[ticker] || 0) + convertAmount(fee, ccy, 'HKD', fx);
       if (type === 'CASH') {
@@ -326,7 +378,7 @@
         price: Number(man?.price || p.avgCost || 0),
         prevClose: Number(man?.prevClose || man?.price || p.avgCost || 0),
         manualTotalFee: Number(man?.manualTotalFee || 0),
-        fxRate: p.market === 'US' ? sanitizeUsdToHkd(man?.fxRate || getDefaultUsdFx()) : 1,
+        fxRate: p.market === 'US' ? sanitizeUsdToHkd(man?.fxRate || getDefaultUsdFx(), true) : 1,
         _origin: 'trade'
       });
     });
@@ -337,7 +389,7 @@
       out.push({
         ...e,
         manualTotalFee: Number(e.manualTotalFee || 0),
-        fxRate: e.market === 'US' ? sanitizeUsdToHkd(e.fxRate) : 1,
+        fxRate: e.market === 'US' ? sanitizeUsdToHkd(e.fxRate, true) : 1,
         _origin: 'manual'
       });
     });
@@ -352,7 +404,7 @@
       return {
         ...d,
         ccy,
-        fxRate: ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate) : (ccy === 'HKD' ? 1 : Number(d.fxRate || 1)),
+        fxRate: ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate, true) : (ccy === 'HKD' ? 1 : Number(d.fxRate || 1)),
         balance: Number(d.balance ?? d.closing ?? d.amount ?? 0)
       };
     }));
@@ -366,7 +418,7 @@
       ...b,
       hkd: Number(b.hkd || 0),
       usd: Number(b.usd || 0),
-      usdFx: sanitizeUsdToHkd(b.usdFx)
+      usdFx: sanitizeUsdToHkd(b.usdFx, true)
     })));
     const equities = dedupeEquities((src.equities || []).map(e => {
       const m = String(e.market || 'HK').toUpperCase();
@@ -375,7 +427,7 @@
         market: m,
         ticker: String(e.ticker || '').trim().toUpperCase(),
         manualTotalFee: Number(e.manualTotalFee || 0),
-        fxRate: m === 'US' ? sanitizeUsdToHkd(e.fxRate) : 1
+        fxRate: m === 'US' ? sanitizeUsdToHkd(e.fxRate, true) : 1
       };
     }));
     const trades = dedupeTrades((src.trades || []).map(t => ({ ...t, date: normalizeDateStr(t.date), ticker: String(t.ticker || '').trim().toUpperCase() })));
@@ -390,7 +442,7 @@
     const buckets = { hkdSav: 0, hkdTd: 0, fxSav: 0, fxTd: 0 };
     deposits.forEach(d => {
       const ccy = String(d.ccy || 'HKD').toUpperCase();
-      const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate) : Number(d.fxRate || 1));
+      const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate, true) : Number(d.fxRate || 1));
       const hkd = Number(d.balance || 0) * rate;
       if (d.bucket === 'HKD_TD') buckets.hkdTd += hkd;
       else if (d.bucket === 'FX_SAV') buckets.fxSav += hkd;
@@ -398,14 +450,14 @@
       else buckets.hkdSav += hkd;
     });
 
-    const brokerCashHkd = brokerCash.reduce((s, b) => s + Number(b.hkd || 0) + Number(b.usd || 0) * sanitizeUsdToHkd(b.usdFx), 0);
+    const brokerCashHkd = brokerCash.reduce((s, b) => s + Number(b.hkd || 0) + Number(b.usd || 0) * sanitizeUsdToHkd(b.usdFx, true), 0);
     const cashTotal = buckets.hkdSav + buckets.hkdTd + buckets.fxSav + buckets.fxTd + brokerCashHkd;
 
     const eqMerged = getMergedEquities(equities, trades, dividends);
     let equitiesHkVal = 0, equitiesUsVal = 0, equitiesUsValUsd = 0;
     eqMerged.forEach(e => {
       const isUs = String(e.market || 'HK').toUpperCase() === 'US';
-      const fx = isUs ? sanitizeUsdToHkd(e.fxRate) : 1;
+      const fx = isUs ? sanitizeUsdToHkd(e.fxRate, true) : 1;
       const nativeMv = Number(e.shares || 0) * Number(e.price || 0);
       if (isUs) { equitiesUsValUsd += nativeMv; equitiesUsVal += nativeMv * fx; }
       else equitiesHkVal += nativeMv;
@@ -509,14 +561,14 @@
     let list = state.deposits.filter(d => !state.bankFilter || d.alias === state.bankFilter);
     list = applySort(list, state.sortState.bank, (d, k) => {
       const ccy = String(d.ccy || 'HKD').toUpperCase();
-      const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate) : Number(d.fxRate || 1));
+      const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate, true) : Number(d.fxRate || 1));
       if (k === 'hkdVal') return Number(d.balance || 0) * rate;
       if (['balance','fxRate'].includes(k)) return Number(d[k] || 0);
       return d[k] || '';
     });
     el.innerHTML = list.map(d => {
       const ccy = String(d.ccy || 'HKD').toUpperCase();
-      const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate) : Number(d.fxRate || 1));
+      const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(d.fxRate, true) : Number(d.fxRate || 1));
       const bal = Number(d.balance || 0);
       const l4 = last4Only(d.last4);
       return `
@@ -590,7 +642,7 @@
     const dispCcy = state.equityDisplayCcy;
     const eq = getMergedEquities(state.equities, state.trades, state.dividends)
       .find(x => String(x.market || 'HK').toUpperCase() === market && String(x.ticker || '').trim() === ticker) || { market, ticker, fxRate: getDefaultUsdFx(), shares: 0, price: 0, avgCost: 0, manualTotalFee: 0 };
-    const usdFx = sanitizeUsdToHkd(eq.fxRate || getDefaultUsdFx());
+    const usdFx = sanitizeUsdToHkd(eq.fxRate || getDefaultUsdFx(), true);
     const nativeCcy = market === 'US' ? 'USD' : 'HKD';
 
     const { entries, realized, tradeFees } = computeTradeLedger(state.trades, state.dividends);
@@ -654,7 +706,7 @@
         <td><input type="text" list="brokerDatalist" value="${b.broker || ''}" data-kind="b" data-id="${b.rowId}" data-f="broker" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" value="${b.hkd || 0}" data-kind="b" data-id="${b.rowId}" data-f="hkd" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" value="${b.usd || 0}" data-kind="b" data-id="${b.rowId}" data-f="usd" /></td>
-        <td><input type="number" step="0.0001" inputmode="decimal" style="width:90px" value="${sanitizeUsdToHkd(b.usdFx || 7.78)}" data-kind="b" data-id="${b.rowId}" data-f="usdFx" /></td>
+        <td><input type="number" step="0.0001" inputmode="decimal" style="width:90px" value="${sanitizeUsdToHkd(b.usdFx, true)}" data-kind="b" data-id="${b.rowId}" data-f="usdFx" /></td>
         <td><button type="button" class="secondary" data-del="b:${b.rowId}">移除</button></td>
       </tr>
     `).join('');
@@ -664,7 +716,7 @@
     const mergedEq = getMergedEquities(state.equities, state.trades, state.dividends);
     const avgUsdFx = getDefaultUsdFx();
     const eqFxMap = {};
-    mergedEq.forEach(e => { if (String(e.market).toUpperCase() === 'US') eqFxMap[e.ticker] = sanitizeUsdToHkd(e.fxRate || avgUsdFx); });
+    mergedEq.forEach(e => { if (String(e.market).toUpperCase() === 'US') eqFxMap[e.ticker] = sanitizeUsdToHkd(e.fxRate || avgUsdFx, true); });
     const { cashDivHkd, divFeeHkd } = computeDividendStatsHkd(state.dividends, eqFxMap, avgUsdFx);
 
     let hkTotalHkd = 0, usTotalUsd = 0, usTotalHkd = 0;
@@ -677,7 +729,7 @@
       const market = String(e.market || 'HK').toUpperCase();
       const isUs = market === 'US';
       const nativeCcy = isUs ? 'USD' : 'HKD';
-      const fx = isUs ? sanitizeUsdToHkd(e.fxRate || avgUsdFx) : 1;
+      const fx = isUs ? sanitizeUsdToHkd(e.fxRate || avgUsdFx, true) : 1;
       const ticker = e.ticker;
       const shares = Number(e.shares || 0), price = Number(e.price || 0), avgCost = Number(e.avgCost || 0), prevClose = Number(e.prevClose || price);
       const nativeMv = shares * price;
@@ -1148,7 +1200,7 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
       setSyncBadge('已同步');
-      setStatus(`已覆蓋同步 ${snap.snapDate} 快照${data.archived ? `（並自動封存至 ${data.archived}）` : ''}。`);
+      setStatus(`已覆蓋同步 ${snap.snapDate} 快照。`);
     } catch (err) {
       setSyncBadge('同步失敗');
       setStatus(`同步失敗：${err.message}`);
@@ -1256,6 +1308,7 @@
       }
       savePropCfg();
       safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
+      await fetchHkHolidays(true);
       await fetchHkdToUsdRate();
       renderAll();
       setSyncBadge('已同步');
@@ -1268,14 +1321,71 @@
     }
   }
 
-  async function fetchHkdToUsdRate() {
-    if (!state.apiUrl) return;
-    const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
+  async function fetchHkHolidays(silent = true) {
+    if (!state.apiUrl) {
+      if (!silent) setStatus('未設定 Web App URL，沿用本機快取的香港公眾假期。');
+      return;
+    }
+    const year = (normalizeDateStr($('snapDate')?.value) || localDateStr()).slice(0, 4);
     try {
-      const res = await fetch(`${state.apiUrl}?action=fxRate&from=HKD&to=USD&date=${encodeURIComponent(d)}`);
+      const res = await fetch(`${state.apiUrl}?action=hkHolidays&year=${encodeURIComponent(year)}`);
       const data = await res.json();
-      if (typeof data.rate === 'number' && data.rate > 0 && data.rate < 0.5) state.hkdToUsdRate = data.rate;
-    } catch {}
+      if (data && data.ok && Array.isArray(data.dates) && data.dates.length) {
+        const merged = new Set([...state.hkHolidays, ...data.dates.map(d => normalizeDateStr(d)).filter(Boolean)]);
+        state.hkHolidays = merged;
+        safeStorageSet(HOLIDAY_CACHE_KEY, JSON.stringify({ updatedAt: localDateStr(), dates: [...merged] }));
+        if (!silent) setStatus(`已更新香港公眾假期（${year} 年共 ${data.dates.length} 日）。`);
+      }
+    } catch (err) {
+      if (!silent) setStatus(`更新香港公眾假期失敗（沿用本機快取）：${err.message}`);
+    }
+  }
+
+  async function queryFxWithFallback(from, to, dateStr) {
+    const f = String(from || 'USD').toUpperCase();
+    const t = String(to || 'HKD').toUpperCase();
+    const d = normalizeDateStr(dateStr) || localDateStr();
+    if (f === t) return { ok: true, rate: 1, effectiveDate: d, fallback: false, source: 'same' };
+
+    if (state.apiUrl) {
+      try {
+        const res = await fetch(`${state.apiUrl}?action=fxRate&from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}&date=${encodeURIComponent(d)}`);
+        const data = await res.json();
+        const rawRate = Number(data?.rate);
+        if (data && data.ok && isFinite(rawRate) && rawRate > 0) {
+          const effDate = normalizeDateStr(data.effectiveDate || d) || d;
+          saveFxCacheEntry(f, t, effDate, rawRate);
+          if (effDate !== d) saveFxCacheEntry(f, t, d, rawRate);
+          return { ok: true, rate: rawRate, effectiveDate: effDate, fallback: Boolean(data.fallback), source: 'api' };
+        }
+      } catch {}
+    }
+
+    const cached = getCachedFxRate(f, t, d);
+    if (cached && cached.rate > 0) {
+      return { ok: true, rate: cached.rate, effectiveDate: cached.date, fallback: cached.source !== 'cache_exact', source: cached.source };
+    }
+
+    if (f === 'USD' && t === 'HKD') {
+      return { ok: true, rate: OFFLINE_FALLBACK_USD_HKD, effectiveDate: d, fallback: true, source: 'offline_default' };
+    }
+    if (f === 'HKD' && t === 'USD') {
+      return { ok: true, rate: Number((1 / OFFLINE_FALLBACK_USD_HKD).toFixed(6)), effectiveDate: d, fallback: true, source: 'offline_default' };
+    }
+    return { ok: false, rate: 0, effectiveDate: d, fallback: false, source: 'none' };
+  }
+
+  async function fetchHkdToUsdRate() {
+    const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
+    const res = await queryFxWithFallback('HKD', 'USD', d);
+    if (res.ok && res.rate > 0 && res.rate < 0.5) {
+      state.hkdToUsdRate = res.rate;
+      if (res.source === 'offline_default') {
+        setStatus(`無網路且無 HKD→USD 快取，暫以 ${res.rate} 計算。`);
+      } else if (res.fallback) {
+        setStatus(`HKD→USD 截數日 ${d} 無報價，已退回最近交易日（${res.effectiveDate}）：${res.rate}`);
+      }
+    }
   }
 
   async function fetchSingleFx(ccy, rowId = null) {
@@ -1284,38 +1394,32 @@
       state.deposits.forEach(x => { if (!rowId || x.rowId === rowId) x.fxRate = 1; });
       renderBankView(); renderOverview(); return;
     }
-    if (!state.apiUrl) {
-      setStatus(`未設定 Web App URL，請手動輸入 ${code}→HKD 匯率。`);
-      return;
-    }
     const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
-    try {
-      setStatus(`正在抓取 ${code}→HKD 匯率...`);
-      const res = await fetch(`${state.apiUrl}?action=fxRate&from=${encodeURIComponent(code)}&to=HKD&date=${encodeURIComponent(d)}`);
-      const data = await res.json();
-      const rawRate = Number(data?.rate);
-      if (isFinite(rawRate) && rawRate > 0) {
-        const rate = code === 'USD' ? sanitizeUsdToHkd(rawRate) : Number(rawRate.toFixed(6));
-        state.deposits.forEach(x => {
-          if (String(x.ccy || 'HKD').toUpperCase() === code && (!rowId || x.rowId === rowId)) x.fxRate = rate;
-        });
-        renderBankView(); renderOverview();
-        setStatus(`已更新 ${code}→HKD 匯率：${rate}`);
+    setStatus(`正在查詢 ${code}→HKD（截數日 ${d}）匯率...`);
+    const res = await queryFxWithFallback(code, 'HKD', d);
+    if (res.ok && res.rate > 0) {
+      const rate = code === 'USD' ? sanitizeUsdToHkd(res.rate, true) : Number(res.rate.toFixed(6));
+      state.deposits.forEach(x => {
+        if (String(x.ccy || 'HKD').toUpperCase() === code && (!rowId || x.rowId === rowId)) x.fxRate = rate;
+      });
+      renderBankView(); renderOverview();
+      if (res.source === 'offline_default') {
+        setStatus(`無網路且無 ${code}→HKD 歷史快取，已暫填 ${rate}，請視需要手動調整。`);
+      } else if (res.fallback) {
+        setStatus(`${code}→HKD 於 ${d} 無報價，已退回最近交易日（${res.effectiveDate}）：${rate}`);
       } else {
-        setStatus(`無法取得 ${code}→HKD 匯率，請手動輸入。`);
+        setStatus(`已更新 ${code}→HKD（${res.effectiveDate}）匯率：${rate}`);
       }
-    } catch (err) {
-      setStatus(`抓取 ${code} 匯率失敗：${err.message}`);
+    } else {
+      setStatus(`無法取得 ${code}→HKD 匯率且無快取，請手動輸入。`);
     }
   }
 
   async function fetchFxRates() {
-    if (!state.apiUrl) return setStatus('請先填寫 Web App URL。');
     const ccys = [...new Set(state.deposits.map(x => String(x.ccy || 'HKD').toUpperCase()).filter(c => c !== 'HKD'))];
     for (const ccy of ccys) await fetchSingleFx(ccy);
     await fetchHkdToUsdRate();
     renderAll();
-    setStatus('已更新銀行戶口與 HKD→USD 匯率。');
   }
 
   async function fetchSingleQuote(market, ticker, mode = 'live', shouldRender = true) {
@@ -1326,14 +1430,31 @@
     try {
       const res = await fetch(`${state.apiUrl}?action=stockQuote&market=${encodeURIComponent(market)}&ticker=${encodeURIComponent(clean)}&date=${encodeURIComponent(d)}&mode=${encodeURIComponent(mode)}`);
       const data = await res.json();
-      if (typeof data.hkdToUsd === 'number' && data.hkdToUsd > 0 && data.hkdToUsd < 0.5) state.hkdToUsdRate = data.hkdToUsd;
+      if (typeof data.hkdToUsd === 'number' && data.hkdToUsd > 0 && data.hkdToUsd < 0.5) {
+        state.hkdToUsdRate = data.hkdToUsd;
+        saveFxCacheEntry('HKD', 'USD', d, data.hkdToUsd);
+      }
       if (data.name) state.quoteNames[clean] = data.name;
       const idx = state.equities.findIndex(x => String(x.ticker).trim().toUpperCase() === clean && String(x.market || 'HK').toUpperCase() === market);
+      let fxToHkd = market === 'US' ? Number(data.fxToHkd || 0) : 1;
+      if (market === 'US') {
+        if (fxToHkd > 0) {
+          saveFxCacheEntry('USD', 'HKD', d, fxToHkd);
+        } else {
+          const fxFb = await queryFxWithFallback('USD', 'HKD', d);
+          fxToHkd = fxFb.ok ? fxFb.rate : OFFLINE_FALLBACK_USD_HKD;
+          if (fxFb.source === 'offline_default') {
+            setStatus(`無網路且無 USD→HKD 快取，美股匯率暫填 ${fxToHkd}。`);
+          } else if (fxFb.fallback) {
+            setStatus(`USD→HKD 於 ${d} 無報價，已退回最近交易日（${fxFb.effectiveDate}）：${fxToHkd}`);
+          }
+        }
+      }
       const patch = {
         name: data.name || undefined,
         price: typeof data.price === 'number' && data.price > 0 ? data.price : undefined,
         prevClose: typeof data.prevClose === 'number' && data.prevClose > 0 ? data.prevClose : undefined,
-        fxRate: market === 'US' && typeof data.fxToHkd === 'number' ? sanitizeUsdToHkd(data.fxToHkd) : undefined
+        fxRate: market === 'US' ? sanitizeUsdToHkd(fxToHkd, true) : 1
       };
       if (idx >= 0) {
         Object.entries(patch).forEach(([k, v]) => { if (v !== undefined) state.equities[idx][k] = v; });
@@ -1342,7 +1463,7 @@
           rowId: uid(), broker: '', market, ticker: clean, name: data.name || '',
           shares: 0, avgCost: 0, price: data.price || 0, prevClose: data.prevClose || 0,
           manualTotalFee: 0,
-          fxRate: market === 'US' ? sanitizeUsdToHkd(data.fxToHkd || getDefaultUsdFx()) : 1,
+          fxRate: market === 'US' ? sanitizeUsdToHkd(fxToHkd, true) : 1,
           _origin: 'manual'
         });
       }
@@ -1648,7 +1769,7 @@
 
       if (t.dataset.kind === 'd') {
         const ccy = String(row.ccy || 'HKD').toUpperCase();
-        const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(row.fxRate) : Number(row.fxRate || 1));
+        const rate = ccy === 'HKD' ? 1 : (ccy === 'USD' ? sanitizeUsdToHkd(row.fxRate, true) : Number(row.fxRate || 1));
         const cell = document.querySelector(`[data-calc="d-hkd-${row.rowId}"]`);
         if (cell) cell.textContent = fmtHkd(Number(row.balance || 0) * rate);
       }
@@ -1718,9 +1839,18 @@
     });
 
     $('closeLedgerBtn')?.addEventListener('click', () => { state.selectedLedgerKey = null; renderStockLedgerPanel(); });
-    $('addDepositBtn')?.addEventListener('click', () => { state.deposits.push({ rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', balance: 0, fxRate: 1 }); renderAll(); });
+    $('addDepositBtn')?.addEventListener('click', async () => {
+      const row = { rowId: uid(), alias: '', last4: '', bucket: 'HKD_SAV', ccy: 'HKD', balance: 0, fxRate: 1 };
+      state.deposits.push(row);
+      renderAll();
+    });
     $('addCardBtn')?.addEventListener('click', () => { state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', repayDate: '', paid: false, balance: 0 }); renderAll(); });
-    $('addBrokerCashBtn')?.addEventListener('click', () => { state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: 7.78 }); renderAll(); });
+    $('addBrokerCashBtn')?.addEventListener('click', async () => {
+      const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
+      const fx = await queryFxWithFallback('USD', 'HKD', d);
+      state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: fx.ok ? fx.rate : OFFLINE_FALLBACK_USD_HKD });
+      renderAll();
+    });
     $('addEquityBtn')?.addEventListener('click', () => {
       state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', name: '', shares: 0, avgCost: 0, price: 0, prevClose: 0, manualTotalFee: 0, fxRate: 1, _origin: 'manual' });
       renderStocksView();
@@ -1751,7 +1881,7 @@
     $('showZeroQtyCheckbox')?.addEventListener('change', e => { state.showZeroQty = Boolean(e.target.checked); renderStocksView(); });
     $('equityDisplayCcy')?.addEventListener('change', async e => {
       state.equityDisplayCcy = e.target.value;
-      if (state.equityDisplayCcy === 'USD' && state.apiUrl) await fetchHkdToUsdRate();
+      if (state.equityDisplayCcy === 'USD') await fetchHkdToUsdRate();
       renderAll();
     });
     $('globalModeSelect')?.addEventListener('change', renderOverview);
@@ -1835,7 +1965,11 @@
       renderAll();
     }
 
-    if (state.apiUrl) pullFromSheet(true);
+    if (state.apiUrl) {
+      pullFromSheet(true);
+      fetchHkHolidays(true);
+      fetchHkdToUsdRate();
+    }
     setInterval(() => {
       if (document.visibilityState === 'visible' && state.apiUrl) {
         fetchQuotes('live', true);
