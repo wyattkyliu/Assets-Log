@@ -28,7 +28,6 @@ const SHEET_HEADERS = {
 
 const HK_HOLIDAY_PAGE_URL = 'https://www.gov.hk/tc/about/abouthk/holiday/';
 
-// 可直接在 Apps Script 編輯器手動執行一次，建立所有新版分頁與表頭
 function initDatabaseSheets() {
   Object.keys(SHEET_NAMES).forEach(k => {
     getOrCreateSheet_(SHEET_NAMES[k], SHEET_HEADERS[k]);
@@ -119,7 +118,7 @@ function readMortgageConfig_() {
   const rows = readSheetObjects_(SHEET_NAMES.mortgageConfig);
   if (!rows.length) return null;
   const cfg = {};
-  const numKeys = ['ltv','payer1DownPayment','payer1DownPrincipal','payer1DownMisc','rebate','payer2DownPayment','ratioPayer1'];
+  const numKeys = ['ltv','payer1DownPrincipal','payer1DownMisc','payer1Rebate','payer2DownPrincipal','payer2DownMisc','payer2Rebate','ratioPayer1'];
   rows.forEach(r => {
     const k = String(r.key || '').trim();
     if (!k) return;
@@ -468,6 +467,22 @@ function handleParseMortgageSchedule_(body) {
   return { ok: false, error: '請提供有效的 Google Sheet 連結（PDF/Excel 建議先轉存為 Google Sheet）' };
 }
 
+function normalizeRatePercent_(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s.endsWith('%')) {
+    const n = Number(s.slice(0, -1));
+    if (isFinite(n) && n > 0 && n < 1) {
+      return `${Number((n * 100).toFixed(4))}%`;
+    }
+    return s;
+  }
+  const n = Number(s);
+  if (!isFinite(n)) return s;
+  if (n > 0 && n < 1) return `${Number((n * 100).toFixed(4))}%`;
+  return `${n}%`;
+}
+
 function mapScheduleRow_(headers, row) {
   const getCol = patterns => {
     const idx = headers.findIndex(h => {
@@ -484,9 +499,7 @@ function mapScheduleRow_(headers, row) {
   const interest = toNum(getCol(['償還利息', '利息部分', 'Interest']));
   const principalRaw = getCol(['償還本金', '本金部分', 'Principal']);
   const principal = principalRaw !== '' ? toNum(principalRaw) : Number((payment - interest).toFixed(2));
-  const annualRate = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
-  //const rateRaw = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
-  //const annualRate = rateRaw ? (rateRaw.endsWith('%') ? rateRaw : `${rateRaw}%`) : '';
+  const annualRate = normalizeRatePercent_(getCol(['適用年利率', '年利率', 'Rate']));
 
   return {
     period: getCol(['期數', 'Period']),
