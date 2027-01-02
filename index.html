@@ -344,7 +344,7 @@
             <h2>還款表抓取（PDF / Excel / CSV / Google Sheet）</h2>
             <span id="scheduleStatusBadge" class="kpi-label">尚未抓取還款表</span>
           </div>
-          <p class="kpi-label" style="margin:0 0 10px 0;">僅於後台抓取期數、還款日期、計息日數、適用年利率、期初本金餘額、每月還款額、償還利息、償還本金與期末剩餘本金。</p>
+          <p class="kpi-label" style="margin:0 0 10px 0;">僅於後台抓取期數、還款日期、適用年利率、期初本金餘額、每月還款額、償還利息、償還本金與期末剩餘本金。</p>
           <div class="form-grid">
             <label>上載還款表檔案（.pdf / .xlsx / .xls / .csv）
               <input type="file" id="scheduleFileInput" accept=".pdf,.xlsx,.xls,.csv" />
@@ -372,7 +372,7 @@
           <div class="slider-box">
             <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
               <strong id="sliderPayer1Label">自己：50%</strong>
-              <span class="kpi-label">拖動調整預計每月各自供款比例</span>
+              <span class="kpi-label">拖動調整預計每月各自供款比例（僅預設於新增紀錄）</span>
               <strong id="sliderPayer2Label">另一人：50%</strong>
             </div>
             <input type="range" id="contribRatioSlider" min="0" max="100" step="1" value="50" style="width:100%;" />
@@ -392,8 +392,7 @@
                 <tr>
                   <th>供款日期</th>
                   <th>期數</th>
-                  <th>計息日數</th>
-                  <th>適用年利率</th>
+                  <th>適用年利率 (%)</th>
                   <th>期初本金餘額</th>
                   <th>每月還款額</th>
                   <th>償還利息</th>
