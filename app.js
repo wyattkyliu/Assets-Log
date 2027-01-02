@@ -2,7 +2,7 @@
   'use strict';
 
   const STORAGE_KEY = 'hk_wealth_snapshots_v12';
-  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v1';
+  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v2';
   const API_URL_KEY = 'hk_wealth_api_url_v1';
   const FX_CACHE_KEY = 'hk_wealth_fx_cache_v1';
   const HOLIDAY_CACHE_KEY = 'hk_wealth_holidays_v1';
@@ -91,9 +91,16 @@
   const formatRatePercent = val => {
     const s = String(val ?? '').trim();
     if (!s) return '';
-    if (s.endsWith('%')) return s;
+    if (s.endsWith('%')) {
+      const rawNum = Number(s.slice(0, -1));
+      if (isFinite(rawNum) && rawNum > 0 && rawNum < 1) {
+        return `${Number((rawNum * 100).toFixed(4))}%`;
+      }
+      return s;
+    }
     const num = Number(s);
     if (!isFinite(num)) return s;
+    if (num > 0 && num < 1) return `${Number((num * 100).toFixed(4))}%`;
     return `${num}%`;
   };
 
@@ -109,11 +116,12 @@
     ltv: 80,
     payer1Name: '自己',
     payer2Name: '另一人',
-    payer1DownPayment: 0,
     payer1DownPrincipal: 0,
     payer1DownMisc: 0,
-    rebate: 0,
-    payer2DownPayment: 0,
+    payer1Rebate: 0,
+    payer2DownPrincipal: 0,
+    payer2DownMisc: 0,
+    payer2Rebate: 0,
     ratioPayer1: 50,
     schedule: [],
     payments: []
@@ -174,18 +182,17 @@
   const setStatus = msg => { const el = $('statusBar'); if (el) el.textContent = msg; };
   const setSyncBadge = msg => { const el = $('syncBadge'); if (el) el.textContent = msg; };
 
-  function recalcPayer1Misc() {
-    const total = Number(state.propCfg.payer1DownPayment || 0);
-    const principal = Number(state.propCfg.payer1DownPrincipal || 0);
-    const rebate = Number(state.propCfg.rebate || 0);
-    const misc = Number((total - principal - rebate).toFixed(2));
-    state.propCfg.payer1DownMisc = misc;
-    if ($('payer1DownMisc')) $('payer1DownMisc').value = misc;
+  function getTotalDownPrincipal() {
+    return Number(state.propCfg.payer1DownPrincipal || 0) + Number(state.propCfg.payer2DownPrincipal || 0);
+  }
+
+  function getPaidPrincipalTotal() {
+    return state.propCfg.payments.reduce((s, p) => s + Number(p.principal || 0), 0);
   }
 
   function getOwnPropertyContribution() {
     const downPrincipal = Number(state.propCfg.payer1DownPrincipal || 0);
-    const paidPrincipal = state.propCfg.payments.reduce((s, p) => s + Number(p.principal || 0), 0);
+    const paidPrincipal = getPaidPrincipalTotal();
     return Math.max(0, downPrincipal + paidPrincipal);
   }
 
@@ -523,7 +530,6 @@
     if (mode === 'exclude_property') {
       return { totalAssets: liquidAssets, totalLiabilities: snap.cardDebt, netWorth: liquidAssets - snap.cardDebt };
     }
-    // 含物業（已償還本金/淨權益）與含物業（估值總額）均只計算供款人 1 首期（本金部份）＋已償還按揭本金
     return { totalAssets: liquidAssets + ownProp, totalLiabilities: snap.cardDebt, netWorth: liquidAssets + ownProp - snap.cardDebt };
   }
 
@@ -946,9 +952,38 @@
     const ltv = Math.min(100, Math.max(0, Number($('mortgageLtv')?.value ?? state.propCfg.ltv ?? 80)));
     state.propCfg.ltv = ltv;
     const loanPrincipalTotal = pv * (ltv / 100);
-    const downPaymentTotal = Math.max(0, pv - loanPrincipalTotal);
 
-    const paidPrincipal = state.propCfg.payments.reduce((s, p) => s + Number(p.principal || 0), 0);
+    const p1DownPrin = Number(state.propCfg.payer1DownPrincipal || 0);
+    const p2DownPrin = Number(state.propCfg.payer2DownPrincipal || 0);
+    const totalDownPrin = p1DownPrin + p2DownPrin;
+
+    const p1DownMisc = Number(state.propCfg.payer1DownMisc || 0);
+    const p2DownMisc = Number(state.propCfg.payer2DownMisc || 0);
+    const totalDownMisc = p1DownMisc + p2DownMisc;
+
+    const p1DownTotal = p1DownPrin + p1DownMisc;
+    const p2DownTotal = p2DownPrin + p2DownMisc;
+    const totalDownAll = p1DownTotal + p2DownTotal;
+
+    const p1Rebate = Number(state.propCfg.payer1Rebate || 0);
+    const p2Rebate = Number(state.propCfg.payer2Rebate || 0);
+    const totalRebate = p1Rebate + p2Rebate;
+
+    const p1ActualDown = p1DownTotal - p1Rebate;
+    const p2ActualDown = p2DownTotal - p2Rebate;
+    const totalActualDown = p1ActualDown + p2ActualDown;
+
+    if ($('totalDownPrincipal')) $('totalDownPrincipal').textContent = fmtHkd(totalDownPrin);
+    if ($('totalDownMisc')) $('totalDownMisc').textContent = fmtHkd(totalDownMisc);
+    if ($('payer1DownTotal')) $('payer1DownTotal').textContent = fmtHkd(p1DownTotal);
+    if ($('payer2DownTotal')) $('payer2DownTotal').textContent = fmtHkd(p2DownTotal);
+    if ($('totalDownAll')) $('totalDownAll').textContent = fmtHkd(totalDownAll);
+    if ($('totalRebate')) $('totalRebate').textContent = fmtHkd(totalRebate);
+    if ($('payer1ActualDown')) $('payer1ActualDown').textContent = fmtHkd(p1ActualDown);
+    if ($('payer2ActualDown')) $('payer2ActualDown').textContent = fmtHkd(p2ActualDown);
+    if ($('totalActualDown')) $('totalActualDown').textContent = fmtHkd(totalActualDown);
+
+    const paidPrincipal = getPaidPrincipalTotal();
     const paidInterest = state.propCfg.payments.reduce((s, p) => s + Number(p.interest || 0), 0);
     const totalSchedInterest = state.propCfg.schedule.reduce((s, r) => s + Number(r.interest || 0), 0);
     const remainingInterest = Math.max(0, totalSchedInterest - paidInterest);
@@ -959,7 +994,7 @@
       : Math.max(0, loanPrincipalTotal - paidPrincipal);
 
     if ($('mortgageDebt')) $('mortgageDebt').value = closingBal.toFixed(0);
-    const totalPrincipalPaid = downPaymentTotal + Math.max(paidPrincipal, Math.max(0, loanPrincipalTotal - closingBal));
+    const totalPrincipalPaid = totalDownPrin + paidPrincipal;
 
     if ($('scheduleStatusBadge')) {
       $('scheduleStatusBadge').textContent = state.propCfg.schedule.length
@@ -983,12 +1018,10 @@
     if ($('thPayer1Amt')) $('thPayer1Amt').textContent = `${p1Name}供款`;
     if ($('thPayer2Amt')) $('thPayer2Amt').textContent = `${p2Name}供款`;
 
-    const p1Down = Number(state.propCfg.payer1DownPayment || 0);
-    const p2Down = Number(state.propCfg.payer2DownPayment || 0);
     const p1MonthlySum = state.propCfg.payments.reduce((s, p) => s + Number(p.payer1Amt || 0), 0);
     const p2MonthlySum = state.propCfg.payments.reduce((s, p) => s + Number(p.payer2Amt || 0), 0);
-    const p1Total = p1Down + p1MonthlySum;
-    const p2Total = p2Down + p2MonthlySum;
+    const p1Total = p1ActualDown + p1MonthlySum;
+    const p2Total = p2ActualDown + p2MonthlySum;
     const grand = p1Total + p2Total;
     const p1Pct = grand > 0 ? (p1Total / grand) * 100 : 50;
     const p2Pct = grand > 0 ? (p2Total / grand) * 100 : 50;
@@ -1046,7 +1079,7 @@
       <tr>
         <td><input type="date" value="${normalizeDateStr(p.date)}" data-pkind="mp" data-id="${p.rowId}" data-f="date" /></td>
         <td><input type="number" step="1" inputmode="numeric" style="width:62px" value="${p.period ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="period" /></td>
-        <td><input type="text" style="width:80px" placeholder="例: 3.625%" value="${formatRatePercent(p.annualRate)}" data-pkind="mp" data-id="${p.rowId}" data-f="annualRate" /></td>
+        <td><input type="text" style="width:80px" placeholder="例: 2.73%" value="${formatRatePercent(p.annualRate)}" data-pkind="mp" data-id="${p.rowId}" data-f="annualRate" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.openingBalance ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="openingBalance" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:98px" value="${p.payment ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.interest ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="interest" /></td>
@@ -1240,11 +1273,12 @@
             ltv: state.propCfg.ltv,
             payer1Name: state.propCfg.payer1Name,
             payer2Name: state.propCfg.payer2Name,
-            payer1DownPayment: state.propCfg.payer1DownPayment,
             payer1DownPrincipal: state.propCfg.payer1DownPrincipal,
             payer1DownMisc: state.propCfg.payer1DownMisc,
-            rebate: state.propCfg.rebate,
-            payer2DownPayment: state.propCfg.payer2DownPayment,
+            payer1Rebate: state.propCfg.payer1Rebate,
+            payer2DownPrincipal: state.propCfg.payer2DownPrincipal,
+            payer2DownMisc: state.propCfg.payer2DownMisc,
+            payer2Rebate: state.propCfg.payer2Rebate,
             ratioPayer1: state.propCfg.ratioPayer1
           }
         })
@@ -1312,11 +1346,12 @@
     if ($('mortgageLtv')) $('mortgageLtv').value = state.propCfg.ltv ?? 80;
     if ($('payer1Name')) $('payer1Name').value = state.propCfg.payer1Name || '自己';
     if ($('payer2Name')) $('payer2Name').value = state.propCfg.payer2Name || '另一人';
-    if ($('payer1DownPayment')) $('payer1DownPayment').value = state.propCfg.payer1DownPayment || 0;
     if ($('payer1DownPrincipal')) $('payer1DownPrincipal').value = state.propCfg.payer1DownPrincipal || 0;
-    if ($('propertyRebate')) $('propertyRebate').value = state.propCfg.rebate || 0;
     if ($('payer1DownMisc')) $('payer1DownMisc').value = state.propCfg.payer1DownMisc || 0;
-    if ($('payer2DownPayment')) $('payer2DownPayment').value = state.propCfg.payer2DownPayment || 0;
+    if ($('payer1Rebate')) $('payer1Rebate').value = state.propCfg.payer1Rebate || 0;
+    if ($('payer2DownPrincipal')) $('payer2DownPrincipal').value = state.propCfg.payer2DownPrincipal || 0;
+    if ($('payer2DownMisc')) $('payer2DownMisc').value = state.propCfg.payer2DownMisc || 0;
+    if ($('payer2Rebate')) $('payer2Rebate').value = state.propCfg.payer2Rebate || 0;
   }
 
   async function pullFromSheet(silent = false) {
@@ -1562,11 +1597,6 @@
         } else {
           const fxFb = await queryFxWithFallback('USD', 'HKD', d);
           fxToHkd = fxFb.ok ? fxFb.rate : OFFLINE_FALLBACK_USD_HKD;
-          if (fxFb.source === 'offline_default') {
-            setStatus(`無網路且無 USD→HKD 快取，美股匯率暫填 ${fxToHkd}。`);
-          } else if (fxFb.fallback) {
-            setStatus(`USD→HKD 於 ${d} 無報價，已退回最近交易日（${fxFb.effectiveDate}）：${fxToHkd}`);
-          }
         }
       }
       const patch = {
@@ -1954,32 +1984,14 @@
     ['propertyVal','mortgageLtv'].forEach(id => $(id)?.addEventListener('input', () => { renderPropertySummaryAndContribution(); renderOverview(); }));
     $('payer1Name')?.addEventListener('input', e => { state.propCfg.payer1Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
     $('payer2Name')?.addEventListener('input', e => { state.propCfg.payer2Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
-    $('payer1DownPayment')?.addEventListener('input', e => {
-      state.propCfg.payer1DownPayment = Number(e.target.value || 0);
-      recalcPayer1Misc();
-      savePropCfg();
-      renderPropertySummaryAndContribution();
-      renderOverview();
+    ['payer1DownPrincipal','payer1DownMisc','payer1Rebate','payer2DownPrincipal','payer2DownMisc','payer2Rebate'].forEach(id => {
+      $(id)?.addEventListener('input', e => {
+        state.propCfg[id] = Number(e.target.value || 0);
+        savePropCfg();
+        renderPropertySummaryAndContribution();
+        renderOverview();
+      });
     });
-    $('payer1DownPrincipal')?.addEventListener('input', e => {
-      state.propCfg.payer1DownPrincipal = Number(e.target.value || 0);
-      recalcPayer1Misc();
-      savePropCfg();
-      renderPropertySummaryAndContribution();
-      renderOverview();
-    });
-    $('propertyRebate')?.addEventListener('input', e => {
-      state.propCfg.rebate = Number(e.target.value || 0);
-      recalcPayer1Misc();
-      savePropCfg();
-      renderPropertySummaryAndContribution();
-    });
-    $('payer1DownMisc')?.addEventListener('input', e => {
-      state.propCfg.payer1DownMisc = Number(e.target.value || 0);
-      savePropCfg();
-      renderPropertySummaryAndContribution();
-    });
-    $('payer2DownPayment')?.addEventListener('input', e => { state.propCfg.payer2DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertySummaryAndContribution(); });
     $('contribRatioSlider')?.addEventListener('input', e => { state.propCfg.ratioPayer1 = Number(e.target.value); savePropCfg(); renderPropertySummaryAndContribution(); });
     $('parseScheduleBtn')?.addEventListener('click', parseMortgageSchedule);
     $('clearScheduleBtn')?.addEventListener('click', () => { state.propCfg.schedule = []; savePropCfg(); renderPropertySummaryAndContribution(); setStatus('已清除還款表資料。'); });
