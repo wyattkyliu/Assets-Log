@@ -88,6 +88,23 @@
     return null;
   };
 
+  const formatRatePercent = val => {
+    const s = String(val ?? '').trim();
+    if (!s) return '';
+    if (s.endsWith('%')) return s;
+    const num = Number(s);
+    if (!isFinite(num)) return s;
+    return `${num}%`;
+  };
+
+  const calcPrincipal = (payment, interest) => {
+    const p = Number(payment);
+    const i = Number(interest);
+    if (!isFinite(p) && !isFinite(i)) return '';
+    const val = (isFinite(p) ? p : 0) - (isFinite(i) ? i : 0);
+    return Number(val.toFixed(2));
+  };
+
   const defaultPropCfg = () => ({
     ltv: 80,
     payer1Name: '自己',
@@ -1006,8 +1023,7 @@
       <tr>
         <td><input type="date" value="${normalizeDateStr(p.date)}" data-pkind="mp" data-id="${p.rowId}" data-f="date" /></td>
         <td><input type="number" step="1" inputmode="numeric" style="width:62px" value="${p.period ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="period" /></td>
-        <td><input type="number" step="1" inputmode="numeric" style="width:68px" value="${p.days ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="days" /></td>
-        <td><input type="text" style="width:76px" placeholder="例: 3.625%" value="${p.annualRate ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="annualRate" /></td>
+        <td><input type="text" style="width:80px" placeholder="例: 3.625%" value="${formatRatePercent(p.annualRate)}" data-pkind="mp" data-id="${p.rowId}" data-f="annualRate" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.openingBalance ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="openingBalance" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:98px" value="${p.payment ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.interest ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="interest" /></td>
@@ -1304,7 +1320,11 @@
         state.propCfg.schedule = data.mortgageSchedule;
       }
       if (Array.isArray(data.mortgagePayments) && data.mortgagePayments.length) {
-        state.propCfg.payments = data.mortgagePayments.map(p => ({ ...p, rowId: p.rowId || uid() }));
+        state.propCfg.payments = data.mortgagePayments.map(p => ({
+          ...p,
+          rowId: p.rowId || uid(),
+          annualRate: formatRatePercent(p.annualRate)
+        }));
       }
       savePropCfg();
       safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
@@ -1341,6 +1361,43 @@
     }
   }
 
+  async function queryPublicFxFallback(from, to, dateStr) {
+    const f = String(from || 'USD').toUpperCase();
+    const t = String(to || 'HKD').toUpperCase();
+    const d = normalizeDateStr(dateStr) || localDateStr();
+    const today = localDateStr();
+
+    // 1. frankfurter.app (historical range or latest)
+    try {
+      const url = d < today
+        ? `https://api.frankfurter.app/${d}?from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`
+        : `https://api.frankfurter.app/latest?from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`;
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        const rate = Number(data?.rates?.[t]);
+        const effDate = normalizeDateStr(data?.date || d) || d;
+        if (isFinite(rate) && rate > 0) {
+          return { ok: true, rate, effectiveDate: effDate, fallback: effDate !== d, source: 'public_frankfurter' };
+        }
+      }
+    } catch {}
+
+    // 2. open.er-api.com (no key, covers CNY/HKD and many currencies)
+    try {
+      const res = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(f)}`);
+      if (res.ok) {
+        const data = await res.json();
+        const rate = Number(data?.rates?.[t]);
+        if (data?.result === 'success' && isFinite(rate) && rate > 0) {
+          return { ok: true, rate, effectiveDate: today, fallback: d < today, source: 'public_er_api' };
+        }
+      }
+    } catch {}
+
+    return { ok: false, rate: 0, effectiveDate: d, fallback: false, source: 'none' };
+  }
+
   async function queryFxWithFallback(from, to, dateStr) {
     const f = String(from || 'USD').toUpperCase();
     const t = String(to || 'HKD').toUpperCase();
@@ -1356,9 +1413,16 @@
           const effDate = normalizeDateStr(data.effectiveDate || d) || d;
           saveFxCacheEntry(f, t, effDate, rawRate);
           if (effDate !== d) saveFxCacheEntry(f, t, d, rawRate);
-          return { ok: true, rate: rawRate, effectiveDate: effDate, fallback: Boolean(data.fallback), source: 'api' };
+          return { ok: true, rate: rawRate, effectiveDate: effDate, fallback: Boolean(data.fallback), source: data.source || 'api' };
         }
       } catch {}
+    }
+
+    const pub = await queryPublicFxFallback(f, t, d);
+    if (pub.ok && pub.rate > 0) {
+      saveFxCacheEntry(f, t, pub.effectiveDate, pub.rate);
+      if (pub.effectiveDate !== d) saveFxCacheEntry(f, t, d, pub.rate);
+      return pub;
     }
 
     const cached = getCachedFxRate(f, t, d);
@@ -1527,7 +1591,9 @@
       });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || '解析失敗');
-      state.propCfg.schedule = Array.isArray(data.schedule) ? data.schedule : [];
+      state.propCfg.schedule = Array.isArray(data.schedule)
+        ? data.schedule.map(r => ({ ...r, annualRate: formatRatePercent(r.annualRate) }))
+        : [];
       savePropCfg();
       renderPropertySummaryAndContribution();
       setStatus(`已抓取 ${state.propCfg.schedule.length} 期還款表。`);
@@ -1659,6 +1725,14 @@
           }
         }
       }
+      if (inp?.dataset?.pkind === 'mp' && inp.dataset.f === 'annualRate') {
+        const p = state.propCfg.payments.find(x => x.rowId === inp.dataset.id);
+        if (p) {
+          p.annualRate = formatRatePercent(inp.value);
+          inp.value = p.annualRate;
+          savePropCfg();
+        }
+      }
     });
 
     document.addEventListener('dragstart', e => {
@@ -1720,18 +1794,23 @@
         const p = state.propCfg.payments.find(x => x.rowId === t.dataset.id);
         if (!p) return;
         const f = t.dataset.f;
+        const tr = t.closest('tr');
         if (f === 'date') {
           p.date = normalizeDateStr(t.value);
           const matched = findScheduleForMonth(p.date);
-          const fields = ['period','days','annualRate','openingBalance','payment','interest','principal','closingBalance'];
-          const tr = t.closest('tr');
+          const fields = ['period','annualRate','openingBalance','payment','interest','principal','closingBalance'];
           fields.forEach(k => {
-            p[k] = matched ? (matched[k] ?? '') : '';
-            if (tr) {
+            p[k] = matched ? (k === 'annualRate' ? formatRatePercent(matched[k]) : (matched[k] ?? '')) : '';
+          });
+          if (matched && (p.payment !== '' || p.interest !== '')) {
+            p.principal = calcPrincipal(p.payment, p.interest);
+          }
+          if (tr) {
+            fields.forEach(k => {
               const inp = tr.querySelector(`[data-f="${k}"]`);
               if (inp) inp.value = p[k];
-            }
-          });
+            });
+          }
         } else if (f === 'annualRate') {
           p.annualRate = t.value;
         } else {
@@ -1739,6 +1818,14 @@
           if (raw === '' || raw.endsWith('.')) return;
           const num = Number(raw);
           p[f] = isFinite(num) ? num : 0;
+
+          if (f === 'payment' || f === 'interest') {
+            p.principal = calcPrincipal(p.payment, p.interest);
+            if (tr) {
+              const prInp = tr.querySelector('[data-f="principal"]');
+              if (prInp) prInp.value = p.principal;
+            }
+          }
         }
         savePropCfg();
         renderPropertySummaryAndContribution();
@@ -1819,19 +1906,25 @@
     $('addMortgagePaymentBtn')?.addEventListener('click', () => {
       const dateStr = normalizeDateStr($('snapDate')?.value) || localDateStr();
       const m = findScheduleForMonth(dateStr);
+      const payment = m ? Number(m.payment || 0) : 0;
+      const interest = m ? Number(m.interest || 0) : 0;
+      const principal = m ? calcPrincipal(payment, interest) : '';
+      const ratio1 = Number(state.propCfg.ratioPayer1 ?? 50);
+      const p1Default = payment > 0 ? Number((payment * ratio1 / 100).toFixed(2)) : '';
+      const p2Default = payment > 0 ? Number((payment - p1Default).toFixed(2)) : '';
+
       state.propCfg.payments.push({
         rowId: uid(),
         date: dateStr,
         period: m ? (m.period ?? '') : '',
-        days: m ? (m.days ?? '') : '',
-        annualRate: m ? (m.annualRate ?? '') : '',
+        annualRate: m ? formatRatePercent(m.annualRate) : '',
         openingBalance: m ? (m.openingBalance ?? '') : '',
-        payment: m ? (m.payment ?? '') : '',
-        interest: m ? (m.interest ?? '') : '',
-        principal: m ? (m.principal ?? '') : '',
+        payment: m ? payment : '',
+        interest: m ? interest : '',
+        principal,
         closingBalance: m ? (m.closingBalance ?? '') : '',
-        payer1Amt: '',
-        payer2Amt: ''
+        payer1Amt: p1Default,
+        payer2Amt: p2Default
       });
       savePropCfg();
       renderPropertyView();
