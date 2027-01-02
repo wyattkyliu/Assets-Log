@@ -361,15 +361,51 @@
 
         <div class="card">
           <div class="card-head"><h2>兩位供款人設定與首期 Contribution</h2></div>
-          <div class="form-grid">
-            <label>供款人 1 名稱（自己） <input type="text" id="payer1Name" value="自己" /></label>
-            <label>供款人 1 首期 Contribution (HK$) <input type="number" step="0.01" inputmode="decimal" id="payer1DownPayment" value="0" /></label>
-            <label>供款人 1 首期（本金部份）(HK$) <input type="number" step="0.01" inputmode="decimal" id="payer1DownPrincipal" value="0" /></label>
-            <label>回贈 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyRebate" value="0" /></label>
-            <label>供款人 1 首期（雜費部分）(HK$) <input type="number" step="0.01" inputmode="decimal" id="payer1DownMisc" value="0" /></label>
-            <label>供款人 2 名稱（另一人） <input type="text" id="payer2Name" value="另一人" /></label>
-            <label>供款人 2 首期 Contribution (HK$) <input type="number" step="0.01" inputmode="decimal" id="payer2DownPayment" value="0" /></label>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:160px;"></th>
+                  <th><input type="text" id="payer1Name" value="自己" placeholder="供款人 1 名稱" /></th>
+                  <th><input type="text" id="payer2Name" value="另一人" placeholder="供款人 2 名稱" /></th>
+                  <th style="width:150px;">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>首期（本金部份）</strong></td>
+                  <td><input type="number" step="0.01" inputmode="decimal" id="payer1DownPrincipal" value="0" /></td>
+                  <td><input type="number" step="0.01" inputmode="decimal" id="payer2DownPrincipal" value="0" /></td>
+                  <td id="totalDownPrincipal" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr>
+                  <td><strong>首期（雜費）</strong></td>
+                  <td><input type="number" step="0.01" inputmode="decimal" id="payer1DownMisc" value="0" /></td>
+                  <td><input type="number" step="0.01" inputmode="decimal" id="payer2DownMisc" value="0" /></td>
+                  <td id="totalDownMisc" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr style="border-top:2px solid var(--border); border-bottom:2px solid var(--border);">
+                  <td><strong>總首期</strong></td>
+                  <td id="payer1DownTotal" style="font-weight:700;">HK$0</td>
+                  <td id="payer2DownTotal" style="font-weight:700;">HK$0</td>
+                  <td id="totalDownAll" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr>
+                  <td><strong>回贈</strong></td>
+                  <td><input type="number" step="0.01" inputmode="decimal" id="payer1Rebate" value="0" /></td>
+                  <td><input type="number" step="0.01" inputmode="decimal" id="payer2Rebate" value="0" /></td>
+                  <td id="totalRebate" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr style="border-top:2px solid var(--border); border-bottom:2px solid var(--border);">
+                  <td><strong>實際首期支出</strong></td>
+                  <td id="payer1ActualDown" style="font-weight:700;">HK$0</td>
+                  <td id="payer2ActualDown" style="font-weight:700;">HK$0</td>
+                  <td id="totalActualDown" style="font-weight:700;">HK$0</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
+
           <div class="kpi-grid" id="contributionSummaryGrid" style="margin-top:14px;"></div>
 
           <div class="slider-box">
