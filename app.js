@@ -1,8 +1,9 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'hk_wealth_snapshots_v13';
-  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v3';
+  const STORAGE_KEY = 'hk_wealth_snapshots_v14';
+  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v4';
+  const THEME_STORAGE_KEY = 'hk_wealth_theme_mode_v1';
   const API_URL_KEY = 'hk_wealth_api_url_v1';
   const FX_CACHE_KEY = 'hk_wealth_fx_cache_v1';
   const HOLIDAY_CACHE_KEY = 'hk_wealth_holidays_v1';
@@ -40,6 +41,35 @@
     if (!raw) return fallback;
     try { return JSON.parse(raw); } catch { return fallback; }
   };
+
+  function localDateStr(dateObj = new Date()) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: SYS_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(dateObj);
+      const y = parts.find(p => p.type === 'year')?.value;
+      const m = parts.find(p => p.type === 'month')?.value;
+      const d = parts.find(p => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {}
+    return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
+  }
+
+  // 嚴格以系統時區或純字串 YYYY-MM-DD 解析，避免 UTC 偏移導致相差一日
+  function normalizeDateStr(val) {
+    if (!val) return '';
+    if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+      return localDateStr(val);
+    }
+    const s = String(val).trim();
+    const ymdMatch = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:$|T|\s)/);
+    if (ymdMatch) {
+      return `${ymdMatch[1]}-${ymdMatch[2].padStart(2, '0')}-${ymdMatch[3].padStart(2, '0')}`;
+    }
+    const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmyMatch) {
+      return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+    }
+    return s;
+  }
 
   const loadHolidaySet = () => {
     const cached = safeJsonParse(safeStorageGet(HOLIDAY_CACHE_KEY), {});
@@ -149,6 +179,7 @@
     quoteNames: {},
     hkHolidays: loadHolidaySet(),
     hkdToUsdRate: 0,
+    themeMode: ['system', 'light', 'dark'].includes(safeStorageGet(THEME_STORAGE_KEY)) ? safeStorageGet(THEME_STORAGE_KEY) : 'system',
     apiUrl: safeStorageGet(API_URL_KEY),
     activeView: 'overview',
     bankFilter: '',
@@ -182,30 +213,16 @@
   const setStatus = msg => { const el = $('statusBar'); if (el) el.textContent = msg; };
   const setSyncBadge = msg => { const el = $('syncBadge'); if (el) el.textContent = msg; };
 
-  function localDateStr(dateObj = new Date()) {
-    try {
-      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: SYS_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(dateObj);
-      const y = parts.find(p => p.type === 'year')?.value;
-      const m = parts.find(p => p.type === 'month')?.value;
-      const d = parts.find(p => p.type === 'day')?.value;
-      if (y && m && d) return `${y}-${m}-${d}`;
-    } catch {}
-    return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
-  }
-
-  // 直接以字串解析 YYYY-MM-DD / YYYY/MM/DD，避免 UTC 時區偏移導致後退一天
-  function normalizeDateStr(val) {
-    if (!val) return '';
-    const s = String(val).trim();
-    const isoMatch = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-    if (isoMatch) {
-      return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
-    }
-    if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
-      const utcDt = new Date(s);
-      if (!isNaN(utcDt.getTime())) return localDateStr(utcDt);
-    }
-    return s;
+  function applyThemeMode(mode) {
+    const valid = ['system', 'light', 'dark'].includes(mode) ? mode : 'system';
+    state.themeMode = valid;
+    safeStorageSet(THEME_STORAGE_KEY, valid);
+    const root = document.documentElement;
+    if (valid === 'system') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', valid);
+    document.querySelectorAll('.theme-btn[data-theme-mode]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.themeMode === valid);
+    });
   }
 
   function computeMortgageContributions(cutoffDate = '') {
@@ -584,7 +601,7 @@
     const mortgageDebt = Number(src.mortgageDebt || 0);
     const cardDebt = cards.reduce((s, c) => s + (c.paid ? 0 : Number(c.balance || 0)), 0);
 
-    const ownPropVal = Number(src.ownPropVal ?? getOwnPropertyContribution(snapDate));
+    const ownPropVal = getOwnPropertyContribution(snapDate);
     const totalAssets = cashTotal + equitiesVal + bondsVal + ownPropVal;
     const totalLiabilities = cardDebt;
     const netWorth = totalAssets - totalLiabilities;
@@ -599,7 +616,7 @@
 
   function getModeMetrics(snap, mode) {
     const liquidAssets = snap.cashTotal + snap.equitiesVal + snap.bondsVal;
-    const ownProp = Number(snap.ownPropVal ?? getOwnPropertyContribution(snap.snapDate));
+    const ownProp = getOwnPropertyContribution(snap.snapDate);
     if (mode === 'exclude_property') {
       return { totalAssets: liquidAssets, totalLiabilities: snap.cardDebt, netWorth: liquidAssets - snap.cardDebt };
     }
@@ -1261,8 +1278,12 @@
     }
     drawPie('pieChart', 'pieLegend', pieItems, it => dispCcy === 'DUAL' ? it.dualText : fmtCcy(convertAmount(it.hkdValue, 'HKD', overviewCcy, usdFx), overviewCcy));
 
+    const currentSnapDate = normalizeDateStr($('snapDate')?.value);
     if ($('snapshotPicker')) {
-      $('snapshotPicker').innerHTML = '<option value="">選擇快照載入...</option>' + state.snapshots.map(s => `<option value="${normalizeDateStr(s.snapDate)}">${normalizeDateStr(s.snapDate)}</option>`).join('');
+      $('snapshotPicker').innerHTML = '<option value="">選擇快照載入...</option>' + state.snapshots.map(s => {
+        const dStr = normalizeDateStr(s.snapDate);
+        return `<option value="${dStr}" ${dStr === currentSnapDate ? 'selected' : ''}>${dStr}</option>`;
+      }).join('');
     }
     if ($('historyBody')) {
       $('historyBody').innerHTML = [...state.snapshots].reverse().map(s => {
@@ -1813,6 +1834,12 @@
       const target = e.target;
       if (!(target instanceof Element)) return;
 
+      const themeBtn = target.closest('.theme-btn[data-theme-mode]');
+      if (themeBtn) {
+        applyThemeMode(themeBtn.dataset.themeMode);
+        return;
+      }
+
       const viewBtn = target.closest('[data-view]');
       if (viewBtn) {
         switchView(viewBtn.dataset.view);
@@ -2050,6 +2077,11 @@
         return;
       }
       if (t?.dataset?.pkind === 'mp') {
+        const p = state.propCfg.payments.find(x => x.rowId === t.dataset.id);
+        if (p && t.dataset.f === 'date') {
+          p.date = normalizeDateStr(t.value);
+          renderMortgagePaymentsTable();
+        }
         savePropCfg();
         renderPropertySummaryAndContribution();
         renderOverview();
@@ -2206,6 +2238,7 @@
   }
 
   function initApp() {
+    applyThemeMode(state.themeMode);
     bindEvents();
 
     try {
@@ -2218,7 +2251,7 @@
       if ($('tzBadge')) $('tzBadge').textContent = SYS_TZ;
       applyPropCfgToInputs();
 
-      const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v12') || safeStorageGet('hk_wealth_snapshots_v11');
+      const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v13') || safeStorageGet('hk_wealth_snapshots_v12');
       const parsed = safeJsonParse(raw, []);
       state.snapshots = Array.isArray(parsed) ? parsed.map(computeSnapshot) : [];
       const latest = state.snapshots[state.snapshots.length - 1];
