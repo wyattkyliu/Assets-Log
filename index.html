@@ -334,7 +334,7 @@
           <div class="form-grid">
             <label>物業樓價 / 估值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" /></label>
             <label>按揭成數 (%) <input type="number" step="0.1" min="0" max="100" inputmode="decimal" id="mortgageLtv" value="80" /></label>
-            <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
+            <label>期末剩餘本金 (HK$) <input type="number" step="0.01" id="mortgageDebt" value="0" readonly /></label>
           </div>
           <div class="kpi-grid" id="propertySummaryGrid" style="margin-top:14px;"></div>
         </div>
@@ -376,6 +376,7 @@
               <strong id="sliderPayer2Label">另一人：50%</strong>
             </div>
             <input type="range" id="contribRatioSlider" min="0" max="100" step="1" value="50" style="width:100%;" />
+            <div id="sliderMonthlyEstimate" class="kpi-label" style="margin-top:6px;"></div>
             <div id="balanceProjectionText" class="projection-note"></div>
           </div>
         </div>
