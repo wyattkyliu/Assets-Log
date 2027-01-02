@@ -6,8 +6,8 @@ const SHEET_NAMES = {
   equities: 'Equities',
   trades: 'Trades',
   dividends: 'Dividends',
-  mortgageSchedule: 'MortgageSchedule',
-  mortgagePayments: 'MortgagePayments',
+  mortgageSchedule: 'Mortgage_Schedule',
+  mortgagePayments: 'Mortgage_Payments',
   hkHolidays: 'HkHolidays'
 };
 
