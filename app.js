@@ -30,6 +30,12 @@
     exclude_property: '不含物業（剔除樓價與按揭）'
   };
 
+  const DIV_TYPE_LABELS = {
+    CASH: '現金股息',
+    SCRIP: '以股代息',
+    BONUS: '發紅股'
+  };
+
   const safeStorageGet = key => { try { return localStorage.getItem(key) || ''; } catch { return ''; } };
   const safeStorageSet = (key, val) => { try { localStorage.setItem(key, val); } catch {} };
   const safeJsonParse = (raw, fallback) => {
@@ -74,6 +80,7 @@
     bankFilter: '',
     cardFilter: '',
     brokerFilter: '',
+    marketFilter: 'ALL',
     equityDisplayCcy: 'DUAL',
     showZeroQty: false,
     selectedLedgerKey: null,
@@ -96,7 +103,7 @@
   const fmtHkd = n => 'HK$' + Number(n || 0).toLocaleString('en-HK', { maximumFractionDigits: 0 });
   const fmtUsd = n => 'US$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const fmtCcy = (n, ccy) => ccy === 'USD' ? fmtUsd(n) : fmtHkd(n);
-  const fmtNum = n => Number(n || 0).toLocaleString('en-HK', { maximumFractionDigits: 2 });
+  const fmtNum = n => Number(n || 0).toLocaleString('en-HK', { maximumFractionDigits: 4 });
   const last4Only = v => String(v || '').replace(/\D/g, '').slice(-4);
   const setStatus = msg => { const el = $('statusBar'); if (el) el.textContent = msg; };
   const setSyncBadge = msg => { const el = $('syncBadge'); if (el) el.textContent = msg; };
@@ -172,7 +179,7 @@
   const dedupeBrokerCash = arr => dedupeByKey(arr, b => b.rowId ? `id:${b.rowId}` : `b:${b.broker || ''}`);
   const dedupeEquities = arr => dedupeByKey(arr, e => e.rowId ? `id:${e.rowId}` : `e:${e.broker || ''}|${String(e.market || 'HK').toUpperCase()}|${String(e.ticker || '').trim()}`);
   const dedupeTrades = arr => dedupeByKey(arr, t => t.rowId ? `id:${t.rowId}` : `t:${normalizeDateStr(t.date)}|${t.broker || ''}|${String(t.market || 'HK').toUpperCase()}|${String(t.ticker || '').trim()}|${t.side || 'BUY'}|${Number(t.qty || 0)}|${Number(t.price || 0)}|${Number(t.fee || 0)}`);
-  const dedupeDividends = arr => dedupeByKey(arr, v => v.rowId ? `id:${v.rowId}` : `v:${normalizeDateStr(v.date)}|${v.broker || ''}|${String(v.ticker || '').trim()}|${v.ccy || 'HKD'}|${Number(v.gross || 0)}|${Number(v.fee || 0)}`);
+  const dedupeDividends = arr => dedupeByKey(arr, v => v.rowId ? `id:${v.rowId}` : `v:${normalizeDateStr(v.date)}|${v.broker || ''}|${String(v.ticker || '').trim()}|${v.type || 'CASH'}|${v.ccy || 'HKD'}|${Number(v.gross || 0)}|${Number(v.sharesIssued || 0)}|${Number(v.fee || 0)}`);
 
   function getDefaultUsdFx() {
     const bc = state.brokerCash.find(b => Number(b.usdFx) > 0);
@@ -197,58 +204,111 @@
     return Number(amount || 0);
   }
 
-  function computeTradeLedger(trades = []) {
-    const sorted = [...trades].sort((a, b) => normalizeDateStr(a.date).localeCompare(normalizeDateStr(b.date)));
+  // 核心：平均成本不含手續費；以股代息與發紅股自動併入持倉數量與平均成本；手續費獨立累計
+  function computeTradeLedger(trades = [], dividends = []) {
+    const events = [];
+    (trades || []).forEach(t => {
+      events.push({
+        kind: 'TRADE',
+        date: normalizeDateStr(t.date),
+        broker: t.broker || '',
+        market: String(t.market || 'HK').toUpperCase(),
+        ticker: String(t.ticker || '').trim().toUpperCase().replace(/\.HK$/i, ''),
+        side: t.side || 'BUY',
+        qty: Number(t.qty || 0),
+        price: Number(t.price || 0),
+        fee: Number(t.fee || 0),
+        raw: t
+      });
+    });
+    (dividends || []).forEach(d => {
+      const type = String(d.type || 'CASH').toUpperCase();
+      if (type === 'SCRIP' || type === 'BONUS') {
+        const sharesIssued = Number(d.sharesIssued || 0);
+        if (sharesIssued > 0) {
+          events.push({
+            kind: 'DIV_STOCK',
+            type,
+            date: normalizeDateStr(d.date),
+            broker: d.broker || '',
+            market: String(d.market || 'HK').toUpperCase(),
+            ticker: String(d.ticker || '').trim().toUpperCase().replace(/\.HK$/i, ''),
+            qty: sharesIssued,
+            price: type === 'BONUS' ? 0 : Number(d.convPrice || 0),
+            fee: Number(d.fee || 0),
+            raw: d
+          });
+        }
+      }
+    });
+
+    events.sort((a, b) => a.date.localeCompare(b.date));
+
     const pos = {};
     const realized = {};
+    const tradeFees = {};
     const entries = {};
     const hasAnyTrade = {};
-    sorted.forEach(t => {
-      const market = String(t.market || 'HK').toUpperCase();
-      const ticker = String(t.ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
-      const key = `${market}:${ticker}`;
-      if (!ticker) return;
+
+    events.forEach(ev => {
+      const key = `${ev.market}:${ev.ticker}`;
+      if (!ev.ticker) return;
       hasAnyTrade[key] = true;
-      pos[key] = pos[key] || { broker: t.broker || '', market, ticker, qty: 0, avgCost: 0 };
+      pos[key] = pos[key] || { broker: ev.broker, market: ev.market, ticker: ev.ticker, qty: 0, avgCost: 0 };
       realized[key] = realized[key] || 0;
+      tradeFees[key] = tradeFees[key] || 0;
       entries[key] = entries[key] || [];
-      const qty = Number(t.qty || 0), price = Number(t.price || 0), fee = Number(t.fee || 0);
-      if (t.broker) pos[key].broker = t.broker;
-      let tradeRealized = 0;
-      if (t.side === 'BUY') {
-        const totalCost = pos[key].qty * pos[key].avgCost + qty * price + fee;
-        pos[key].qty += qty;
+      if (ev.broker) pos[key].broker = ev.broker;
+
+      if (ev.kind === 'TRADE') {
+        let tradeRealized = 0;
+        tradeFees[key] += ev.fee;
+        if (ev.side === 'BUY') {
+          const totalCost = pos[key].qty * pos[key].avgCost + ev.qty * ev.price;
+          pos[key].qty += ev.qty;
+          pos[key].avgCost = pos[key].qty > 0 ? totalCost / pos[key].qty : 0;
+        } else if (ev.side === 'SELL') {
+          tradeRealized = (ev.price - pos[key].avgCost) * ev.qty;
+          realized[key] += tradeRealized;
+          pos[key].qty = Math.max(0, pos[key].qty - ev.qty);
+        }
+        entries[key].push({ ...ev.raw, market: ev.market, ticker: ev.ticker, date: ev.date, tradeRealized });
+      } else {
+        const totalCost = pos[key].qty * pos[key].avgCost + ev.qty * ev.price;
+        pos[key].qty += ev.qty;
         pos[key].avgCost = pos[key].qty > 0 ? totalCost / pos[key].qty : 0;
-      } else if (t.side === 'SELL') {
-        tradeRealized = (price - pos[key].avgCost) * qty - fee;
-        realized[key] += tradeRealized;
-        pos[key].qty = Math.max(0, pos[key].qty - qty);
       }
-      entries[key].push({ ...t, market, ticker, date: normalizeDateStr(t.date), tradeRealized });
     });
-    return { pos, realized, entries, hasAnyTrade };
+
+    return { pos, realized, tradeFees, entries, hasAnyTrade };
   }
 
-  function computeDividendByTickerHkd(dividends = [], eqFxMap = {}, fallbackFx = 7.78) {
-    const map = {};
+  function computeDividendStatsHkd(dividends = [], eqFxMap = {}, fallbackFx = 7.78) {
+    const cashDivHkd = {};
+    const divFeeHkd = {};
     dividends.forEach(d => {
       const ticker = String(d.ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
+      if (!ticker) return;
+      const type = String(d.type || 'CASH').toUpperCase();
       const ccy = String(d.ccy || 'HKD').toUpperCase();
       const fx = sanitizeUsdToHkd(eqFxMap[ticker] || fallbackFx);
-      const netNative = Number(d.gross || 0) - Number(d.fee || 0);
-      map[ticker] = (map[ticker] || 0) + convertAmount(netNative, ccy, 'HKD', fx);
+      const fee = Number(d.fee || 0);
+      divFeeHkd[ticker] = (divFeeHkd[ticker] || 0) + convertAmount(fee, ccy, 'HKD', fx);
+      if (type === 'CASH') {
+        cashDivHkd[ticker] = (cashDivHkd[ticker] || 0) + convertAmount(Number(d.gross || 0), ccy, 'HKD', fx);
+      }
     });
-    return map;
+    return { cashDivHkd, divFeeHkd };
   }
 
-  function getMergedEquities(manualEquities, trades) {
-    const { pos, hasAnyTrade } = computeTradeLedger(trades);
+  function getMergedEquities(manualEquities, trades, dividends) {
+    const { pos, hasAnyTrade } = computeTradeLedger(trades, dividends);
     const manualMap = new Map();
     (manualEquities || []).forEach(e => {
       const m = String(e.market || 'HK').toUpperCase();
       const t = String(e.ticker || '').trim().toUpperCase().replace(/\.HK$/i, '');
-      if (!t) return;
-      manualMap.set(`${m}:${t}`, { ...e, market: m, ticker: t, _origin: e._origin || 'manual' });
+      const mapKey = t ? `${m}:${t}` : `manual_id:${e.rowId}`;
+      manualMap.set(mapKey, { ...e, market: m, ticker: t, _origin: e._origin || 'manual' });
     });
 
     const out = [];
@@ -279,6 +339,10 @@
     return out;
   }
 
+  function getCurrentCardDebtHkd() {
+    return dedupeCards(state.cards).reduce((s, c) => s + (isTruthy(c.paid) ? 0 : Number(c.balance || 0)), 0);
+  }
+
   function computeSnapshot(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const snapDate = normalizeDateStr(src.snapDate) || localDateStr();
@@ -294,7 +358,7 @@
     const cards = dedupeCards((src.cards || []).map(c => ({
       ...c,
       dueDate: normalizeDateStr(c.dueDate),
-      repayDate: normalizeDateStr(c.repayDate || ''),
+      repayDate: isTruthy(c.paid) ? normalizeDateStr(c.repayDate || '') : '',
       paid: isTruthy(c.paid)
     })));
     const brokerCash = dedupeBrokerCash((src.brokerCash || []).map(b => ({
@@ -313,7 +377,13 @@
       };
     }));
     const trades = dedupeTrades((src.trades || []).map(t => ({ ...t, date: normalizeDateStr(t.date), ticker: String(t.ticker || '').trim().toUpperCase() })));
-    const dividends = dedupeDividends((src.dividends || []).map(v => ({ ...v, date: normalizeDateStr(v.date), ticker: String(v.ticker || '').trim().toUpperCase() })));
+    const dividends = dedupeDividends((src.dividends || []).map(v => ({
+      ...v,
+      date: normalizeDateStr(v.date),
+      market: String(v.market || 'HK').toUpperCase(),
+      ticker: String(v.ticker || '').trim().toUpperCase(),
+      type: String(v.type || 'CASH').toUpperCase()
+    })));
 
     const buckets = { hkdSav: 0, hkdTd: 0, fxSav: 0, fxTd: 0 };
     deposits.forEach(d => {
@@ -329,7 +399,7 @@
     const brokerCashHkd = brokerCash.reduce((s, b) => s + Number(b.hkd || 0) + Number(b.usd || 0) * sanitizeUsdToHkd(b.usdFx), 0);
     const cashTotal = buckets.hkdSav + buckets.hkdTd + buckets.fxSav + buckets.fxTd + brokerCashHkd;
 
-    const eqMerged = getMergedEquities(equities, trades);
+    const eqMerged = getMergedEquities(equities, trades, dividends);
     let equitiesHkVal = 0, equitiesUsVal = 0, equitiesUsValUsd = 0;
     eqMerged.forEach(e => {
       const isUs = String(e.market || 'HK').toUpperCase() === 'US';
@@ -419,6 +489,7 @@
     if ($('cardFilterSelect')) $('cardFilterSelect').innerHTML = '<option value="">全部信用卡</option>' + cardNames.map(n => `<option value="${n}" ${state.cardFilter===n?'selected':''}>${n}</option>`).join('');
     const brokers = [...new Set([...state.brokerCash.map(b => b.broker), ...state.equities.map(e => e.broker), ...state.trades.map(t => t.broker)].filter(Boolean))];
     if ($('brokerFilterSelect')) $('brokerFilterSelect').innerHTML = '<option value="">全部券商/戶口</option>' + brokers.map(n => `<option value="${n}" ${state.brokerFilter===n?'selected':''}>${n}</option>`).join('');
+    if ($('marketFilterSelect')) $('marketFilterSelect').value = state.marketFilter;
   }
 
   function applySort(list, sortCfg, getter) {
@@ -430,6 +501,7 @@
     });
   }
 
+  // 銀行戶口：「結餘」放在第三欄拖曳手柄之後
   function renderBankView() {
     const el = $('depositRowsBody');
     if (!el) return;
@@ -456,6 +528,7 @@
           </td>
           <td class="sticky-col-2 bank-col-last4"><input type="text" inputmode="numeric" maxlength="4" style="width:74px" value="${l4}" data-kind="d" data-id="${d.rowId}" data-f="last4" /></td>
           <td class="drag-handle" title="拖曳排序">⋮⋮</td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:110px" value="${bal}" data-kind="d" data-id="${d.rowId}" data-f="balance" /></td>
           <td><select data-kind="d" data-id="${d.rowId}" data-f="bucket">
             <option value="HKD_SAV" ${d.bucket==='HKD_SAV'?'selected':''}>港元活期</option>
             <option value="HKD_TD" ${d.bucket==='HKD_TD'?'selected':''}>港元定期</option>
@@ -463,7 +536,6 @@
             <option value="FX_TD" ${d.bucket==='FX_TD'?'selected':''}>外幣定期</option>
           </select></td>
           <td><select data-kind="d" data-id="${d.rowId}" data-f="ccy">${FX_CURRENCIES.map(c => `<option value="${c}" ${ccy===c?'selected':''}>${c}</option>`).join('')}</select></td>
-          <td><input type="number" step="0.01" inputmode="decimal" style="width:110px" value="${bal}" data-kind="d" data-id="${d.rowId}" data-f="balance" /></td>
           <td><input type="number" step="0.0001" inputmode="decimal" style="width:88px" value="${rate}" data-kind="d" data-id="${d.rowId}" data-f="fxRate" /></td>
           <td data-calc="d-hkd-${d.rowId}">${fmtHkd(bal * rate)}</td>
           <td><button type="button" class="secondary" data-del="d:${d.rowId}">移除</button></td>
@@ -483,7 +555,7 @@
         <td><input type="text" list="cardDatalist" value="${c.alias || ''}" data-kind="c" data-id="${c.rowId}" data-f="alias" /></td>
         <td><input type="text" inputmode="numeric" maxlength="4" style="width:70px" value="${last4Only(c.last4)}" data-kind="c" data-id="${c.rowId}" data-f="last4" /></td>
         <td><input type="date" value="${normalizeDateStr(c.dueDate)}" data-kind="c" data-id="${c.rowId}" data-f="dueDate" /></td>
-        <td><input type="date" value="${normalizeDateStr(c.repayDate || '')}" data-kind="c" data-id="${c.rowId}" data-f="repayDate" /></td>
+        <td><input type="date" value="${isTruthy(c.paid) ? normalizeDateStr(c.repayDate || '') : ''}" data-kind="c" data-id="${c.rowId}" data-f="repayDate" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:120px" value="${c.balance || 0}" data-kind="c" data-id="${c.rowId}" data-f="balance" /></td>
         <td style="text-align:center;"><input type="checkbox" ${isTruthy(c.paid) ? 'checked' : ''} data-kind="c" data-id="${c.rowId}" data-f="paid" title="已還款" /></td>
         <td><button type="button" class="secondary" data-del="c:${c.rowId}">移除</button></td>
@@ -497,7 +569,7 @@
           snapDate: normalizeDateStr(s.snapDate),
           ...c,
           dueDate: normalizeDateStr(c.dueDate),
-          repayDate: normalizeDateStr(c.repayDate || ''),
+          repayDate: isTruthy(c.paid) ? normalizeDateStr(c.repayDate || '') : '',
           paid: isTruthy(c.paid)
         });
       }
@@ -515,30 +587,38 @@
     if (!state.selectedLedgerKey) { panel.style.display = 'none'; return; }
     const [market, ticker] = state.selectedLedgerKey.split(':');
     const dispCcy = state.equityDisplayCcy;
-    const eq = getMergedEquities(state.equities, state.trades)
-      .find(x => String(x.market || 'HK').toUpperCase() === market && String(x.ticker || '').trim() === ticker) || { market, ticker, fxRate: getDefaultUsdFx() };
+    const eq = getMergedEquities(state.equities, state.trades, state.dividends)
+      .find(x => String(x.market || 'HK').toUpperCase() === market && String(x.ticker || '').trim() === ticker) || { market, ticker, fxRate: getDefaultUsdFx(), shares: 0, price: 0, avgCost: 0 };
     const usdFx = sanitizeUsdToHkd(eq.fxRate || getDefaultUsdFx());
     const nativeCcy = market === 'US' ? 'USD' : 'HKD';
 
-    const { entries, realized } = computeTradeLedger(state.trades);
+    const { entries, realized, tradeFees } = computeTradeLedger(state.trades, state.dividends);
     const tradeRows = entries[state.selectedLedgerKey] || [];
     const divRows = dedupeDividends(state.dividends).filter(d => String(d.ticker || '').trim().toUpperCase().replace(/\.HK$/i, '') === ticker);
 
-    const realizedTradeDisp = dispCcy === 'DUAL' ? (realized[state.selectedLedgerKey] || 0) : convertAmount(realized[state.selectedLedgerKey] || 0, nativeCcy, dispCcy, usdFx);
-    const divDispTotal = divRows.reduce((s, d) => {
-      const netNative = Number(d.gross || 0) - Number(d.fee || 0);
-      return s + (dispCcy === 'DUAL' ? netNative : convertAmount(netNative, d.ccy || 'HKD', dispCcy, usdFx));
-    }, 0);
+    const { cashDivHkd, divFeeHkd } = computeDividendStatsHkd(divRows, { [ticker]: usdFx }, usdFx);
     const sumLabelCcy = dispCcy === 'DUAL' ? nativeCcy : dispCcy;
 
+    const unrealizedNative = (Number(eq.price || 0) - Number(eq.avgCost || 0)) * Number(eq.shares || 0);
+    const tradeRealNative = realized[state.selectedLedgerKey] || 0;
+    const cashDivNative = convertAmount(cashDivHkd[ticker] || 0, 'HKD', nativeCcy, usdFx);
+    const realizedDisp = dispCcy === 'DUAL' ? (tradeRealNative + cashDivNative) : convertAmount(tradeRealNative + cashDivNative, nativeCcy, dispCcy, usdFx);
+    const unrealizedDisp = dispCcy === 'DUAL' ? unrealizedNative : convertAmount(unrealizedNative, nativeCcy, dispCcy, usdFx);
+
+    const tradeFeeNative = tradeFees[state.selectedLedgerKey] || 0;
+    const divFeeNative = convertAmount(divFeeHkd[ticker] || 0, 'HKD', nativeCcy, usdFx);
+    const totalFeeDisp = dispCcy === 'DUAL' ? (tradeFeeNative + divFeeNative) : convertAmount(tradeFeeNative + divFeeNative, nativeCcy, dispCcy, usdFx);
+    const posPnlDisp = realizedDisp + unrealizedDisp - totalFeeDisp;
+
     if ($('stockLedgerTitle')) $('stockLedgerTitle').textContent = `${ticker} (${market}) ${eq.name || state.quoteNames[ticker] || ''} — 盈虧流水帳（${sumLabelCcy}）`;
-    if ($('ledgerRealizedCol')) $('ledgerRealizedCol').textContent = `已實現價差 (${sumLabelCcy})`;
-    if ($('ledgerDivCol')) $('ledgerDivCol').textContent = `淨股息 (${sumLabelCcy})`;
+    if ($('ledgerRealizedCol')) $('ledgerRealizedCol').textContent = `平倉價差 (${sumLabelCcy})`;
+    if ($('ledgerDivCol')) $('ledgerDivCol').textContent = `現金淨股息 (${sumLabelCcy})`;
     if ($('stockLedgerSummary')) {
       $('stockLedgerSummary').innerHTML = [
-        ['已實現買賣價差', fmtCcy(realizedTradeDisp, sumLabelCcy), realizedTradeDisp >= 0 ? 'pos' : 'neg'],
-        ['累計淨股息', fmtCcy(divDispTotal, sumLabelCcy), 'pos'],
-        ['合計已實現盈虧', fmtCcy(realizedTradeDisp + divDispTotal, sumLabelCcy), (realizedTradeDisp + divDispTotal) >= 0 ? 'pos' : 'neg']
+        ['已實現盈虧（含現金分紅）', fmtCcy(realizedDisp, sumLabelCcy), realizedDisp >= 0 ? 'pos' : 'neg'],
+        ['未實現盈虧', fmtCcy(unrealizedDisp, sumLabelCcy), unrealizedDisp >= 0 ? 'pos' : 'neg'],
+        ['累計手續費（買賣+派息）', fmtCcy(totalFeeDisp, sumLabelCcy), 'neg'],
+        ['持倉盈虧（已+未-手續費）', fmtCcy(posPnlDisp, sumLabelCcy), posPnlDisp >= 0 ? 'pos' : 'neg']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
 
@@ -554,11 +634,11 @@
     if ($('ledgerDividendsBody')) {
       $('ledgerDividendsBody').innerHTML = divRows.length
         ? divRows.map(d => {
-            const netNative = Number(d.gross || 0) - Number(d.fee || 0);
-            const netDisp = dispCcy === 'DUAL' ? netNative : convertAmount(netNative, d.ccy || 'HKD', dispCcy, usdFx);
-            return `<tr><td>${normalizeDateStr(d.date)}</td><td>${d.broker || ''}</td><td>${d.ccy || 'HKD'}</td><td>${fmtNum(d.gross)}</td><td>${fmtNum(d.fee)}</td><td class="pos">${fmtCcy(netDisp, sumLabelCcy)}</td></tr>`;
+            const type = String(d.type || 'CASH').toUpperCase();
+            const grossDisp = type === 'CASH' ? (dispCcy === 'DUAL' ? Number(d.gross || 0) : convertAmount(Number(d.gross || 0), d.ccy || 'HKD', dispCcy, usdFx)) : 0;
+            return `<tr><td>${normalizeDateStr(d.date)}</td><td>${d.broker || ''}</td><td>${DIV_TYPE_LABELS[type] || type}</td><td>${d.ccy || 'HKD'}</td><td>${type==='CASH' ? fmtNum(d.gross) : '—'}</td><td>${type!=='CASH' ? fmtNum(d.sharesIssued) : '—'}</td><td>${type==='SCRIP' ? fmtNum(d.convPrice) : (type==='BONUS' ? '0' : '—')}</td><td>${fmtNum(d.fee)}</td><td class="pos">${type==='CASH' ? fmtCcy(grossDisp, sumLabelCcy) : '—'}</td><td>${d.note || ''}</td></tr>`;
           }).join('')
-        : '<tr><td colspan="6" class="kpi-label">尚無派息紀錄</td></tr>';
+        : '<tr><td colspan="10" class="kpi-label">尚無派息／紅股紀錄</td></tr>';
     }
 
     panel.style.display = 'block';
@@ -578,17 +658,18 @@
     `).join('');
 
     const dispCcy = state.equityDisplayCcy;
-    const { realized } = computeTradeLedger(state.trades);
-    const mergedEq = getMergedEquities(state.equities, state.trades);
+    const { realized, tradeFees } = computeTradeLedger(state.trades, state.dividends);
+    const mergedEq = getMergedEquities(state.equities, state.trades, state.dividends);
     const avgUsdFx = getDefaultUsdFx();
     const eqFxMap = {};
     mergedEq.forEach(e => { if (String(e.market).toUpperCase() === 'US') eqFxMap[e.ticker] = sanitizeUsdToHkd(e.fxRate || avgUsdFx); });
-    const divHkdByTicker = computeDividendByTickerHkd(state.dividends, eqFxMap, avgUsdFx);
+    const { cashDivHkd, divFeeHkd } = computeDividendStatsHkd(state.dividends, eqFxMap, avgUsdFx);
 
     let hkTotalHkd = 0, usTotalUsd = 0, usTotalHkd = 0;
     const rawFiltered = mergedEq
       .filter(e => !state.brokerFilter || e.broker === state.brokerFilter)
-      .filter(e => state.showZeroQty || Number(e.shares || 0) !== 0);
+      .filter(e => state.marketFilter === 'ALL' || String(e.market || 'HK').toUpperCase() === state.marketFilter)
+      .filter(e => state.showZeroQty || e._origin === 'manual' || Number(e.shares || 0) !== 0);
 
     const enriched = rawFiltered.map(e => {
       const market = String(e.market || 'HK').toUpperCase();
@@ -601,20 +682,27 @@
       const mvHkd = convertAmount(nativeMv, nativeCcy, 'HKD', fx);
       if (isUs) { usTotalUsd += nativeMv; usTotalHkd += mvHkd; } else { hkTotalHkd += mvHkd; }
 
-      const posPnlNative = (price - avgCost) * shares;
+      const unrealizedNative = (price - avgCost) * shares;
       const tradeRealNative = realized[`${market}:${ticker}`] || 0;
-      const divHkd = divHkdByTicker[ticker] || 0;
+      const cashDivNative = convertAmount(cashDivHkd[ticker] || 0, 'HKD', nativeCcy, fx);
+      const realizedNative = tradeRealNative + cashDivNative;
+
+      const tradeFeeNative = tradeFees[`${market}:${ticker}`] || 0;
+      const divFeeNative = convertAmount(divFeeHkd[ticker] || 0, 'HKD', nativeCcy, fx);
+      const totalFeeNative = tradeFeeNative + divFeeNative;
+
+      const posPnlNative = realizedNative + unrealizedNative - totalFeeNative;
       const todayPnlNative = (price - prevClose) * shares;
 
       const mvDisp = dispCcy === 'DUAL' ? nativeMv : convertAmount(nativeMv, nativeCcy, dispCcy, fx);
+      const unrealizedDisp = dispCcy === 'DUAL' ? unrealizedNative : convertAmount(unrealizedNative, nativeCcy, dispCcy, fx);
+      const realizedDisp = dispCcy === 'DUAL' ? realizedNative : convertAmount(realizedNative, nativeCcy, dispCcy, fx);
+      const totalFeeDisp = dispCcy === 'DUAL' ? totalFeeNative : convertAmount(totalFeeNative, nativeCcy, dispCcy, fx);
       const posPnlDisp = dispCcy === 'DUAL' ? posPnlNative : convertAmount(posPnlNative, nativeCcy, dispCcy, fx);
-      const realizedDisp = dispCcy === 'DUAL'
-        ? (tradeRealNative + convertAmount(divHkd, 'HKD', nativeCcy, fx))
-        : (convertAmount(tradeRealNative, nativeCcy, dispCcy, fx) + convertAmount(divHkd, 'HKD', dispCcy, fx));
       const todayPnlDisp = dispCcy === 'DUAL' ? todayPnlNative : convertAmount(todayPnlNative, nativeCcy, dispCcy, fx);
       const rowFmtCcy = dispCcy === 'DUAL' ? nativeCcy : dispCcy;
 
-      return { ...e, market, isUs, nativeCcy, rowFmtCcy, fx, ticker, shares, price, avgCost, mvHkd, nativeMv, mvDisp, posPnlDisp, unrealizedDisp: posPnlDisp, realizedDisp, todayPnlDisp };
+      return { ...e, market, isUs, nativeCcy, rowFmtCcy, fx, ticker, shares, price, avgCost, mvHkd, nativeMv, mvDisp, posPnlDisp, unrealizedDisp, realizedDisp, totalFeeDisp, todayPnlDisp };
     });
 
     const totalMvHkd = hkTotalHkd + usTotalHkd;
@@ -623,7 +711,7 @@
     enriched.forEach(e => { e.pct = totalMvHkd > 0 ? (e.mvHkd / totalMvHkd) * 100 : 0; });
 
     const sortedEq = applySort(enriched, state.sortState.eq, (e, k) => {
-      if (['mvDisp','posPnlDisp','unrealizedDisp','realizedDisp','todayPnlDisp','pct'].includes(k)) return Number(e[k] || 0);
+      if (['mvDisp','posPnlDisp','unrealizedDisp','realizedDisp','totalFeeDisp','todayPnlDisp','pct'].includes(k)) return Number(e[k] || 0);
       return e[k] || '';
     });
 
@@ -654,7 +742,7 @@
       'stockHoldingsPie',
       'stockHoldingsLegend',
       sortedEq.map(e => ({
-        label: `${e.ticker} (${e.market})`,
+        label: `${e.ticker || '未命名'} (${e.market})`,
         hkdValue: e.mvHkd,
         dualText: `${fmtCcy(e.nativeMv, e.nativeCcy)}${e.isUs ? ` (${fmtHkd(e.mvHkd)})` : ''}`,
         convertedValue: convertAmount(e.mvHkd, 'HKD', dispCcy, avgUsdFx)
@@ -675,10 +763,11 @@
             <td><select data-kind="e" data-id="${e.rowId}" data-f="market" ${readonlyAttr ? 'disabled' : ''}><option value="HK" ${!e.isUs?'selected':''}>HK</option><option value="US" ${e.isUs?'selected':''}>US</option></select></td>
             <td>${e.nativeCcy}</td>
             <td>${fmtCcy(e.mvDisp, e.rowFmtCcy)} / <input type="number" step="0.0001" inputmode="decimal" style="width:68px" value="${e.shares}" data-kind="e" data-id="${e.rowId}" data-f="shares" ${readonlyAttr} /></td>
-            <td>${fmtNum(e.price)} / ${fmtNum(e.avgCost)}</td>
+            <td><input type="number" step="0.001" inputmode="decimal" style="width:72px" value="${e.price}" data-kind="e" data-id="${e.rowId}" data-f="price" /> / <input type="number" step="0.001" inputmode="decimal" style="width:72px" value="${e.avgCost}" data-kind="e" data-id="${e.rowId}" data-f="avgCost" ${readonlyAttr} /></td>
             <td class="${e.posPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.posPnlDisp, e.rowFmtCcy)}</td>
             <td class="${e.unrealizedDisp>=0?'pos':'neg'}">${fmtCcy(e.unrealizedDisp, e.rowFmtCcy)}</td>
             <td class="${e.realizedDisp>=0?'pos':'neg'}">${fmtCcy(e.realizedDisp, e.rowFmtCcy)}</td>
+            <td class="neg">${fmtCcy(e.totalFeeDisp, e.rowFmtCcy)}</td>
             <td class="${e.todayPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.todayPnlDisp, e.rowFmtCcy)}</td>
             <td>${e.pct.toFixed(1)}%</td>
             <td>${isTradeDerived ? '<span class="kpi-label">買賣連動</span>' : `<button type="button" class="secondary" data-del="e:${e.rowId}">移除</button>`}</td>
@@ -704,18 +793,29 @@
     }
 
     if ($('dividendRowsBody')) {
-      $('dividendRowsBody').innerHTML = dedupeDividends(state.dividends).map(d => `
+      $('dividendRowsBody').innerHTML = dedupeDividends(state.dividends).map(d => {
+        const type = String(d.type || 'CASH').toUpperCase();
+        return `
         <tr>
           <td><input type="date" value="${normalizeDateStr(d.date)}" data-kind="v" data-id="${d.rowId}" data-f="date" /></td>
           <td><input type="text" list="brokerDatalist" style="width:82px" value="${d.broker || ''}" data-kind="v" data-id="${d.rowId}" data-f="broker" /></td>
+          <td><select data-kind="v" data-id="${d.rowId}" data-f="market"><option value="HK" ${d.market!=='US'?'selected':''}>HK</option><option value="US" ${d.market==='US'?'selected':''}>US</option></select></td>
           <td><input type="text" style="width:76px" value="${d.ticker || ''}" data-kind="v" data-id="${d.rowId}" data-f="ticker" /></td>
+          <td><select data-kind="v" data-id="${d.rowId}" data-f="type">
+            <option value="CASH" ${type==='CASH'?'selected':''}>現金股息</option>
+            <option value="SCRIP" ${type==='SCRIP'?'selected':''}>以股代息</option>
+            <option value="BONUS" ${type==='BONUS'?'selected':''}>發紅股</option>
+          </select></td>
           <td><select data-kind="v" data-id="${d.rowId}" data-f="ccy"><option value="HKD" ${d.ccy!=='USD'?'selected':''}>HKD</option><option value="USD" ${d.ccy==='USD'?'selected':''}>USD</option></select></td>
-          <td><input type="number" step="0.01" inputmode="decimal" style="width:84px" value="${d.gross || 0}" data-kind="v" data-id="${d.rowId}" data-f="gross" /></td>
-          <td><input type="number" step="0.01" inputmode="decimal" style="width:76px" value="${d.fee || 0}" data-kind="v" data-id="${d.rowId}" data-f="fee" /></td>
-          <td><strong>${fmtNum(Number(d.gross || 0) - Number(d.fee || 0))}</strong></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:80px" value="${d.gross || 0}" data-kind="v" data-id="${d.rowId}" data-f="gross" ${type!=='CASH'?'disabled':''} /></td>
+          <td><input type="number" step="0.0001" inputmode="decimal" style="width:80px" value="${d.sharesIssued || 0}" data-kind="v" data-id="${d.rowId}" data-f="sharesIssued" ${type==='CASH'?'disabled':''} /></td>
+          <td><input type="number" step="0.001" inputmode="decimal" style="width:80px" value="${type==='BONUS' ? 0 : (d.convPrice || 0)}" data-kind="v" data-id="${d.rowId}" data-f="convPrice" ${type!=='SCRIP'?'disabled':''} /></td>
+          <td><input type="number" step="0.01" inputmode="decimal" style="width:72px" value="${d.fee || 0}" data-kind="v" data-id="${d.rowId}" data-f="fee" /></td>
+          <td><strong>${type==='CASH' ? fmtNum(Number(d.gross || 0) - Number(d.fee || 0)) : '—'}</strong></td>
+          <td><input type="text" style="width:100px" placeholder="備註" value="${d.note || ''}" data-kind="v" data-id="${d.rowId}" data-f="note" /></td>
           <td><button type="button" class="secondary" data-del="v:${d.rowId}">移除</button></td>
-        </tr>
-      `).join('');
+        </tr>`;
+      }).join('');
     }
 
     renderStockLedgerPanel();
@@ -725,16 +825,20 @@
     const pv = Number($('propertyVal')?.value || 0);
     const ltv = Math.min(100, Math.max(0, Number($('mortgageLtv')?.value ?? state.propCfg.ltv ?? 80)));
     state.propCfg.ltv = ltv;
-    const loanAmt = pv * (ltv / 100);
-    if ($('mortgageLoanAmount')) $('mortgageLoanAmount').value = loanAmt.toFixed(0);
-    const downPaymentTotal = Math.max(0, pv - loanAmt);
-    const md = Number($('mortgageDebt')?.value || 0);
-    const repaidPrincipal = Math.max(0, loanAmt - md);
-    const totalPrincipalPaid = downPaymentTotal + repaidPrincipal;
+    const loanPrincipalTotal = pv * (ltv / 100);
+    const downPaymentTotal = Math.max(0, pv - loanPrincipalTotal);
 
-    const totalSchedInterest = state.propCfg.schedule.reduce((s, r) => s + Number(r.interest || 0), 0);
+    const paidPrincipal = state.propCfg.payments.reduce((s, p) => s + Number(p.principal || 0), 0);
     const paidInterest = state.propCfg.payments.reduce((s, p) => s + Number(p.interest || 0), 0);
+    const totalSchedInterest = state.propCfg.schedule.reduce((s, r) => s + Number(r.interest || 0), 0);
     const remainingInterest = Math.max(0, totalSchedInterest - paidInterest);
+
+    // 若有還款紀錄的「償還本金」，自動重算未償還按揭本金
+    if (paidPrincipal > 0 && $('mortgageDebt') && document.activeElement !== $('mortgageDebt')) {
+      $('mortgageDebt').value = Math.max(0, loanPrincipalTotal - paidPrincipal).toFixed(0);
+    }
+    const md = Number($('mortgageDebt')?.value || 0);
+    const totalPrincipalPaid = downPaymentTotal + Math.max(paidPrincipal, Math.max(0, loanPrincipalTotal - md));
 
     if ($('scheduleStatusBadge')) {
       $('scheduleStatusBadge').textContent = state.propCfg.schedule.length
@@ -745,9 +849,10 @@
     if ($('propertySummaryGrid')) {
       $('propertySummaryGrid').innerHTML = [
         ['樓價 / 估值 (HK$)', fmtHkd(pv), ''],
-        ['貸款額 (HK$)', fmtHkd(loanAmt), ''],
+        ['貸款本金總額 (HK$)', fmtHkd(loanPrincipalTotal), ''],
+        ['全期利息（還款表加總）', fmtHkd(totalSchedInterest), 'neg'],
         ['本金數目（首期+已償還本金）', fmtHkd(totalPrincipalPaid), 'pos'],
-        ['利息數目（總利息-已償還利息）', fmtHkd(remainingInterest), 'neg']
+        ['剩餘利息（全期-已償還利息）', fmtHkd(remainingInterest), 'neg']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
 
@@ -812,11 +917,16 @@
     $('mortgagePaymentsBody').innerHTML = state.propCfg.payments.map(p => `
       <tr>
         <td><input type="date" value="${normalizeDateStr(p.date)}" data-pkind="mp" data-id="${p.rowId}" data-f="date" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:100px" value="${p.payment ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.principal ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="principal" /></td>
+        <td><input type="number" step="1" inputmode="numeric" style="width:62px" value="${p.period ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="period" /></td>
+        <td><input type="number" step="1" inputmode="numeric" style="width:68px" value="${p.days ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="days" /></td>
+        <td><input type="text" style="width:76px" placeholder="例: 3.625%" value="${p.annualRate ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="annualRate" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.openingBalance ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="openingBalance" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:98px" value="${p.payment ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
         <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.interest ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="interest" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:100px" value="${p.payer1Amt ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer1Amt" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:100px" value="${p.payer2Amt ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer2Amt" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.principal ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="principal" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.closingBalance ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="closingBalance" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:96px" value="${p.payer1Amt ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer1Amt" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:96px" value="${p.payer2Amt ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer2Amt" /></td>
         <td><button type="button" class="secondary" data-del="mp:${p.rowId}">移除</button></td>
       </tr>
     `).join('');
@@ -837,7 +947,7 @@
     if ($('pieModeLabel')) $('pieModeLabel').textContent = MODE_LABELS[mode];
     if ($('lineYAxisLabel')) $('lineYAxisLabel').textContent = `Y 軸：淨資產（${overviewCcy}）`;
 
-    const latest = state.snapshots[state.snapshots.length - 1] || computeSnapshot({ snapDate: $('snapDate')?.value || localDateStr() });
+    const latest = collectSnapshot();
     const prev = state.snapshots.length > 1 ? state.snapshots[state.snapshots.length - 2] : null;
     const lm = getModeMetrics(latest, mode);
     const pm = prev ? getModeMetrics(prev, mode) : null;
@@ -951,13 +1061,19 @@
       cards: dedupeCards(state.cards.map(c => {
         const paid = isTruthy(c.paid);
         const dueDate = normalizeDateStr(c.dueDate);
-        const repayDate = normalizeDateStr(c.repayDate || '') || (paid ? dStr : '');
+        const repayDate = paid ? (normalizeDateStr(c.repayDate || '') || dStr) : '';
         return { ...c, dueDate, repayDate, paid };
       })),
       brokerCash: dedupeBrokerCash(state.brokerCash),
       equities: dedupeEquities(state.equities.map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase() }))),
       trades: dedupeTrades(state.trades.map(t => ({ ...t, date: normalizeDateStr(t.date), ticker: String(t.ticker || '').trim().toUpperCase() }))),
-      dividends: dedupeDividends(state.dividends.map(v => ({ ...v, date: normalizeDateStr(v.date), ticker: String(v.ticker || '').trim().toUpperCase() })))
+      dividends: dedupeDividends(state.dividends.map(v => ({
+        ...v,
+        date: normalizeDateStr(v.date),
+        market: String(v.market || 'HK').toUpperCase(),
+        ticker: String(v.ticker || '').trim().toUpperCase(),
+        type: String(v.type || 'CASH').toUpperCase()
+      })))
     });
   }
 
@@ -1126,25 +1242,36 @@
     } catch {}
   }
 
+  // 修復第 14 項：選擇非 HKD/USD 外幣（如 CNY/JPY）時，不使用 sanitizeUsdToHkd，直接抓正確幣種匯率
   async function fetchSingleFx(ccy, rowId = null) {
-    if (!state.apiUrl) return;
     const code = String(ccy || 'HKD').toUpperCase();
     if (code === 'HKD') {
       state.deposits.forEach(x => { if (!rowId || x.rowId === rowId) x.fxRate = 1; });
       renderBankView(); renderOverview(); return;
     }
+    if (!state.apiUrl) {
+      setStatus(`未設定 Web App URL，請手動輸入 ${code}→HKD 匯率。`);
+      return;
+    }
     const d = normalizeDateStr($('snapDate')?.value) || localDateStr();
     try {
+      setStatus(`正在抓取 ${code}→HKD 匯率...`);
       const res = await fetch(`${state.apiUrl}?action=fxRate&from=${encodeURIComponent(code)}&to=HKD&date=${encodeURIComponent(d)}`);
       const data = await res.json();
-      if (typeof data.rate === 'number' && data.rate > 0) {
-        const rate = code === 'USD' ? sanitizeUsdToHkd(data.rate) : data.rate;
+      const rawRate = Number(data?.rate);
+      if (isFinite(rawRate) && rawRate > 0) {
+        const rate = code === 'USD' ? sanitizeUsdToHkd(rawRate) : Number(rawRate.toFixed(6));
         state.deposits.forEach(x => {
           if (String(x.ccy || 'HKD').toUpperCase() === code && (!rowId || x.rowId === rowId)) x.fxRate = rate;
         });
         renderBankView(); renderOverview();
+        setStatus(`已更新 ${code}→HKD 匯率：${rate}`);
+      } else {
+        setStatus(`無法取得 ${code}→HKD 匯率，請手動輸入。`);
       }
-    } catch {}
+    } catch (err) {
+      setStatus(`抓取 ${code} 匯率失敗：${err.message}`);
+    }
   }
 
   async function fetchFxRates() {
@@ -1201,7 +1328,7 @@
     state.isFetchingQuotes = true;
     try {
       await fetchHkdToUsdRate();
-      const merged = getMergedEquities(state.equities, state.trades);
+      const merged = getMergedEquities(state.equities, state.trades, state.dividends);
       const concurrency = 3;
       for (let i = 0; i < merged.length; i += concurrency) {
         const chunk = merged.slice(i, i + concurrency);
@@ -1246,7 +1373,7 @@
       state.propCfg.schedule = Array.isArray(data.schedule) ? data.schedule : [];
       savePropCfg();
       renderPropertySummaryAndContribution();
-      setStatus(`已抓取 ${state.propCfg.schedule.length} 期還款表（敏感資訊已自動過濾）。`);
+      setStatus(`已抓取 ${state.propCfg.schedule.length} 期還款表。`);
     } catch (err) {
       setStatus(`抓取還款表失敗：${err.message}`);
     }
@@ -1317,6 +1444,7 @@
           state.propCfg.payments = state.propCfg.payments.filter(x => x.rowId !== id);
           savePropCfg();
           renderPropertyView();
+          renderOverview();
         }
         return;
       }
@@ -1364,12 +1492,13 @@
         if (inp.dataset.pkind === 'mp') {
           const p = state.propCfg.payments.find(x => x.rowId === inp.dataset.id);
           const f = inp.dataset.f;
-          if (p && f && f !== 'date') {
+          if (p && f && f !== 'date' && f !== 'annualRate') {
             const num = Number(inp.value || 0);
             p[f] = isFinite(num) ? num : 0;
             inp.value = String(p[f]);
             savePropCfg();
             renderPropertySummaryAndContribution();
+            renderOverview();
           }
         }
       }
@@ -1430,6 +1559,7 @@
 
     document.addEventListener('input', e => {
       const t = e.target;
+      // 供款紀錄輸入時不整表重繪，確保按 Tab 順暢跳至下一格
       if (t?.dataset?.pkind === 'mp') {
         const p = state.propCfg.payments.find(x => x.rowId === t.dataset.id);
         if (!p) return;
@@ -1438,11 +1568,24 @@
           p.date = normalizeDateStr(t.value);
           const matched = findScheduleForMonth(p.date);
           if (matched) {
-            p.payment = matched.payment;
-            p.principal = matched.principal;
-            p.interest = matched.interest;
-            renderMortgagePaymentsTable();
+            p.period = matched.period ?? p.period;
+            p.days = matched.days ?? p.days;
+            p.annualRate = matched.annualRate ?? p.annualRate;
+            p.openingBalance = matched.openingBalance ?? p.openingBalance;
+            p.payment = matched.payment ?? p.payment;
+            p.interest = matched.interest ?? p.interest;
+            p.principal = matched.principal ?? p.principal;
+            p.closingBalance = matched.closingBalance ?? p.closingBalance;
+            const tr = t.closest('tr');
+            if (tr) {
+              ['period','days','annualRate','openingBalance','payment','interest','principal','closingBalance'].forEach(k => {
+                const inp = tr.querySelector(`[data-f="${k}"]`);
+                if (inp) inp.value = p[k] ?? '';
+              });
+            }
           }
+        } else if (f === 'annualRate') {
+          p.annualRate = t.value;
         } else {
           const raw = String(t.value || '');
           if (raw === '' || raw.endsWith('.')) return;
@@ -1453,6 +1596,7 @@
         renderPropertySummaryAndContribution();
         return;
       }
+
       if (!t?.dataset?.kind) return;
       const map = { d: state.deposits, c: state.cards, b: state.brokerCash, e: state.equities, t: state.trades, v: state.dividends };
       const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
@@ -1460,13 +1604,13 @@
       const f = t.dataset.f;
       if (t.type === 'checkbox') {
         row[f] = t.checked;
-        if (t.dataset.kind === 'c' && f === 'paid' && t.checked && !row.repayDate) {
-          row.repayDate = normalizeDateStr($('snapDate')?.value) || localDateStr();
+        if (t.dataset.kind === 'c' && f === 'paid') {
+          row.repayDate = t.checked ? (normalizeDateStr(row.repayDate) || normalizeDateStr($('snapDate')?.value) || localDateStr()) : '';
         }
         renderAll();
         return;
       }
-      const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross'];
+      const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross','sharesIssued','convPrice'];
       if (numFields.includes(f)) {
         const raw = String(t.value || '');
         if (raw === '' || raw.endsWith('.')) return;
@@ -1488,13 +1632,23 @@
 
     document.addEventListener('change', e => {
       const t = e.target;
-      if (t?.dataset?.pkind === 'mp') { savePropCfg(); renderPropertyView(); return; }
+      if (t?.dataset?.pkind === 'mp') {
+        savePropCfg();
+        renderPropertySummaryAndContribution();
+        renderOverview();
+        return;
+      }
       if (!t?.dataset?.kind) return;
       const map = { d: state.deposits, c: state.cards, b: state.brokerCash, e: state.equities, t: state.trades, v: state.dividends };
       const row = map[t.dataset.kind]?.find(x => x.rowId === t.dataset.id);
       if (!row) return;
       const f = t.dataset.f;
-      if (t.dataset.kind === 'd' && f === 'ccy') fetchSingleFx(row.ccy, row.rowId);
+      if (t.dataset.kind === 'd' && f === 'ccy') {
+        if (row.ccy === 'HKD') row.fxRate = 1;
+        else row.fxRate = ''; // 清空舊幣種匯率（避免殘留 USD 7.8）
+        fetchSingleFx(row.ccy, row.rowId);
+        return;
+      }
       if (t.dataset.kind === 'c' && f === 'alias' && !row.dueDate) {
         const prevCard = [...state.snapshots].reverse().flatMap(s => s.cards || []).find(x => x.alias === row.alias && x.dueDate);
         if (prevCard) row.dueDate = addOneMonthAdjusted(prevCard.dueDate);
@@ -1506,7 +1660,7 @@
       renderAll();
     });
 
-    ['propertyVal','mortgageLtv','mortgageDebt'].forEach(id => $(id)?.addEventListener('input', renderPropertySummaryAndContribution));
+    ['propertyVal','mortgageLtv','mortgageDebt'].forEach(id => $(id)?.addEventListener('input', () => { renderPropertySummaryAndContribution(); renderOverview(); }));
     $('payer1Name')?.addEventListener('input', e => { state.propCfg.payer1Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
     $('payer2Name')?.addEventListener('input', e => { state.propCfg.payer2Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
     $('payer1DownPayment')?.addEventListener('input', e => { state.propCfg.payer1DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertySummaryAndContribution(); });
@@ -1520,14 +1674,20 @@
       state.propCfg.payments.push({
         rowId: uid(),
         date: dateStr,
-        payment: m ? m.payment : 0,
-        principal: m ? m.principal : 0,
-        interest: m ? m.interest : 0,
+        period: m ? (m.period ?? '') : '',
+        days: m ? (m.days ?? '') : '',
+        annualRate: m ? (m.annualRate ?? '') : '',
+        openingBalance: m ? (m.openingBalance ?? 0) : 0,
+        payment: m ? (m.payment ?? 0) : 0,
+        interest: m ? (m.interest ?? 0) : 0,
+        principal: m ? (m.principal ?? 0) : 0,
+        closingBalance: m ? (m.closingBalance ?? 0) : 0,
         payer1Amt: 0,
         payer2Amt: 0
       });
       savePropCfg();
       renderPropertyView();
+      renderOverview();
     });
 
     $('closeLedgerBtn')?.addEventListener('click', () => { state.selectedLedgerKey = null; renderStockLedgerPanel(); });
@@ -1536,10 +1696,12 @@
     $('addBrokerCashBtn')?.addEventListener('click', () => { state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: 7.78 }); renderAll(); });
     $('addEquityBtn')?.addEventListener('click', () => {
       state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', name: '', shares: 0, avgCost: 0, price: 0, prevClose: 0, fxRate: 1, _origin: 'manual' });
-      renderAll();
+      renderStocksView();
+      renderOverview();
+      setStatus('已新增一筆手動持倉。');
     });
     $('addTradeBtn')?.addEventListener('click', () => { state.trades.push({ rowId: uid(), date: normalizeDateStr($('snapDate')?.value) || localDateStr(), broker: '', market: 'HK', ticker: '', side: 'BUY', qty: 0, price: 0, fee: 0 }); renderAll(); });
-    $('addDividendBtn')?.addEventListener('click', () => { state.dividends.push({ rowId: uid(), date: normalizeDateStr($('snapDate')?.value) || localDateStr(), broker: '', ticker: '', ccy: 'HKD', gross: 0, fee: 0 }); renderAll(); });
+    $('addDividendBtn')?.addEventListener('click', () => { state.dividends.push({ rowId: uid(), date: normalizeDateStr($('snapDate')?.value) || localDateStr(), broker: '', market: 'HK', ticker: '', type: 'CASH', ccy: 'HKD', gross: 0, sharesIssued: 0, convPrice: 0, fee: 0, note: '' }); renderAll(); });
 
     $('resetFormBtn')?.addEventListener('click', () => {
       ['propertyVal','bondsVal','mortgageDebt'].forEach(id => { if ($(id)) $(id).value = 0; });
@@ -1558,6 +1720,7 @@
     $('bankFilterSelect')?.addEventListener('change', e => { state.bankFilter = e.target.value; renderBankView(); });
     $('cardFilterSelect')?.addEventListener('change', e => { state.cardFilter = e.target.value; renderCardsView(); });
     $('brokerFilterSelect')?.addEventListener('change', e => { state.brokerFilter = e.target.value; renderStocksView(); });
+    $('marketFilterSelect')?.addEventListener('change', e => { state.marketFilter = e.target.value; renderStocksView(); });
     $('showZeroQtyCheckbox')?.addEventListener('change', e => { state.showZeroQty = Boolean(e.target.checked); renderStocksView(); });
     $('equityDisplayCcy')?.addEventListener('change', async e => {
       state.equityDisplayCcy = e.target.value;
