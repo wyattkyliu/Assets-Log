@@ -365,7 +365,7 @@
             <table>
               <thead>
                 <tr>
-                  <th style="width:160px;"></th>
+                  <th style="width:170px;"></th>
                   <th><input type="text" id="payer1Name" value="自己" placeholder="供款人 1 名稱" /></th>
                   <th><input type="text" id="payer2Name" value="另一人" placeholder="供款人 2 名稱" /></th>
                   <th style="width:150px;">Total</th>
@@ -401,6 +401,30 @@
                   <td id="payer1ActualDown" style="font-weight:700;">HK$0</td>
                   <td id="payer2ActualDown" style="font-weight:700;">HK$0</td>
                   <td id="totalActualDown" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr>
+                  <td><strong>累計供款</strong></td>
+                  <td id="payer1CumPayment" style="font-weight:700;">HK$0</td>
+                  <td id="payer2CumPayment" style="font-weight:700;">HK$0</td>
+                  <td id="totalCumPayment" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr>
+                  <td><strong>累計供款（本金）</strong></td>
+                  <td id="payer1CumPrincipal" style="font-weight:700;">HK$0</td>
+                  <td id="payer2CumPrincipal" style="font-weight:700;">HK$0</td>
+                  <td id="totalCumPrincipal" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr>
+                  <td><strong>累計供款（利息）</strong></td>
+                  <td id="payer1CumInterest" style="font-weight:700;">HK$0</td>
+                  <td id="payer2CumInterest" style="font-weight:700;">HK$0</td>
+                  <td id="totalCumInterest" style="font-weight:700;">HK$0</td>
+                </tr>
+                <tr style="border-top:2px solid var(--border); border-bottom:2px solid var(--border);">
+                  <td><strong>累計總支出</strong></td>
+                  <td id="payer1TotalSpent" style="font-weight:700;">HK$0</td>
+                  <td id="payer2TotalSpent" style="font-weight:700;">HK$0</td>
+                  <td id="totalSpentAll" style="font-weight:700;">HK$0</td>
                 </tr>
               </tbody>
             </table>
