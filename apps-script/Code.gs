@@ -157,9 +157,9 @@ function handleSyncAll_(body) {
   replaceRowsByDate_(SHEET_NAMES.dividends, ['rowId','snapDate','date','broker','market','ticker','type','ccy','gross','sharesIssued','convPrice','fee','note'], d, (body.dividends || []).map(x => ({ ...x, snapDate: d })));
 
   if (Array.isArray(body.mortgageSchedule)) {
-    const sh = getOrCreateSheet_(SHEET_NAMES.mortgageSchedule, ['period','dueDate','days','annualRate','openingBalance','payment','interest','principal','closingBalance']);
+    const hdr = ['period','dueDate','annualRate','openingBalance','payment','interest','principal','closingBalance'];
+    const sh = getOrCreateSheet_(SHEET_NAMES.mortgageSchedule, hdr);
     sh.clearContents();
-    const hdr = ['period','dueDate','days','annualRate','openingBalance','payment','interest','principal','closingBalance'];
     sh.getRange(1, 1, 1, hdr.length).setValues([hdr]);
     if (body.mortgageSchedule.length) {
       const rows = body.mortgageSchedule.map(r => hdr.map(h => r[h] ?? ''));
@@ -168,9 +168,9 @@ function handleSyncAll_(body) {
   }
 
   if (Array.isArray(body.mortgagePayments)) {
-    const sh = getOrCreateSheet_(SHEET_NAMES.mortgagePayments, ['rowId','date','period','days','annualRate','openingBalance','payment','interest','principal','closingBalance','payer1Amt','payer2Amt']);
+    const hdr = ['rowId','date','period','annualRate','openingBalance','payment','interest','principal','closingBalance','payer1Amt','payer2Amt'];
+    const sh = getOrCreateSheet_(SHEET_NAMES.mortgagePayments, hdr);
     sh.clearContents();
-    const hdr = ['rowId','date','period','days','annualRate','openingBalance','payment','interest','principal','closingBalance','payer1Amt','payer2Amt'];
     sh.getRange(1, 1, 1, hdr.length).setValues([hdr]);
     if (body.mortgagePayments.length) {
       const rows = body.mortgagePayments.map(r => hdr.map(h => r[h] ?? ''));
@@ -254,11 +254,53 @@ function handleHkHolidays_(yearParam) {
   return { ok: sheetDates.length > 0, year, dates: sheetDates, source: 'sheet' };
 }
 
+function fetchYahooFx_(from, to, targetDate) {
+  const sym = `${from}${to}=X`;
+  try {
+    const endObj = new Date(`${targetDate}T23:59:59Z`);
+    const startObj = new Date(`${targetDate}T00:00:00Z`);
+    startObj.setUTCDate(startObj.getUTCDate() - 10);
+    const p1 = Math.floor(startObj.getTime() / 1000);
+    const p2 = Math.floor(endObj.getTime() / 1000);
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?period1=${p1}&period2=${p2}&interval=1d`;
+    const res = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    const json = JSON.parse(res.getContentText() || '{}');
+    const result = json && json.chart && json.chart.result && json.chart.result[0];
+    if (!result) return null;
+
+    const ts = result.timestamp || [];
+    const closes = (result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close) || [];
+    let bestRate = 0;
+    let bestDate = '';
+    for (let i = 0; i < ts.length; i++) {
+      const c = Number(closes[i]);
+      if (!isFinite(c) || c <= 0) continue;
+      const d = Utilities.formatDate(new Date(ts[i] * 1000), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+      if (d <= targetDate && (!bestDate || d >= bestDate)) {
+        bestDate = d;
+        bestRate = c;
+      }
+    }
+    if (bestRate > 0) {
+      return { rate: bestRate, effectiveDate: bestDate, fallback: bestDate !== targetDate, source: 'yahoo' };
+    }
+    const metaPrice = Number(result.meta && result.meta.regularMarketPrice);
+    if (isFinite(metaPrice) && metaPrice > 0) {
+      const today = Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+      return { rate: metaPrice, effectiveDate: today, fallback: targetDate < today, source: 'yahoo_meta' };
+    }
+  } catch (e) {}
+  return null;
+}
+
 function handleFxRate_(from, to, dateStr) {
   const f = String(from || 'USD').toUpperCase();
   const t = String(to || 'HKD').toUpperCase();
   const targetDate = normalizeIsoDate_(dateStr) || Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
-  if (f === t) return { ok: true, from: f, to: t, rate: 1, effectiveDate: targetDate, fallback: false };
+  if (f === t) return { ok: true, from: f, to: t, rate: 1, effectiveDate: targetDate, fallback: false, source: 'same' };
 
   const cache = CacheService.getScriptCache();
   const cacheKey = `fx_${f}_${t}_${targetDate}`;
@@ -270,9 +312,16 @@ function handleFxRate_(from, to, dateStr) {
     } catch {}
   }
 
+  // Fallback 1: Yahoo Finance (excellent CNY/HKD & historical coverage)
+  const yahoo = fetchYahooFx_(f, t, targetDate);
+  if (yahoo && yahoo.rate > 0) {
+    cache.put(cacheKey, JSON.stringify(yahoo), targetDate < Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd') ? 24 * 3600 : 3600);
+    return { ok: true, from: f, to: t, ...yahoo };
+  }
+
+  // Fallback 2: frankfurter.app
   const today = Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
   const isHistorical = targetDate < today;
-
   if (isHistorical) {
     const startObj = new Date(`${targetDate}T00:00:00Z`);
     startObj.setUTCDate(startObj.getUTCDate() - 10);
@@ -287,7 +336,7 @@ function handleFxRate_(from, to, dateStr) {
         const effDate = dates[dates.length - 1];
         const rate = Number(ratesByDate[effDate] && ratesByDate[effDate][t]);
         if (rate && isFinite(rate)) {
-          const payload = { rate, effectiveDate: effDate, fallback: effDate !== targetDate };
+          const payload = { rate, effectiveDate: effDate, fallback: effDate !== targetDate, source: 'frankfurter' };
           cache.put(cacheKey, JSON.stringify(payload), 24 * 3600);
           return { ok: true, from: f, to: t, ...payload };
         }
@@ -302,7 +351,20 @@ function handleFxRate_(from, to, dateStr) {
     const rate = data && data.rates && Number(data.rates[t]);
     const effDate = normalizeIsoDate_(data && data.date) || today;
     if (rate && isFinite(rate)) {
-      const payload = { rate, effectiveDate: effDate, fallback: isHistorical };
+      const payload = { rate, effectiveDate: effDate, fallback: isHistorical, source: 'frankfurter_latest' };
+      cache.put(cacheKey, JSON.stringify(payload), 3600);
+      return { ok: true, from: f, to: t, ...payload };
+    }
+  } catch (e) {}
+
+  // Fallback 3: open.er-api.com (no key, covers CNY/HKD)
+  try {
+    const url = `https://open.er-api.com/v6/latest/${encodeURIComponent(f)}`;
+    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    const data = JSON.parse(res.getContentText() || '{}');
+    const rate = data && data.rates && Number(data.rates[t]);
+    if (data && data.result === 'success' && rate && isFinite(rate)) {
+      const payload = { rate, effectiveDate: today, fallback: isHistorical, source: 'er_api' };
       cache.put(cacheKey, JSON.stringify(payload), 3600);
       return { ok: true, from: f, to: t, ...payload };
     }
@@ -373,15 +435,21 @@ function mapScheduleRow_(headers, row) {
     const n = Number(String(v ?? '').replace(/[,$\sHKDhkd]/g, ''));
     return isFinite(n) ? n : 0;
   };
+  const payment = toNum(getCol(['每月還款額', '應繳', 'Payment']));
+  const interest = toNum(getCol(['償還利息', '利息部分', 'Interest']));
+  const principalRaw = getCol(['償還本金', '本金部分', 'Principal']);
+  const principal = principalRaw !== '' ? toNum(principalRaw) : Number((payment - interest).toFixed(2));
+  const rateRaw = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
+  const annualRate = rateRaw ? (rateRaw.endsWith('%') ? rateRaw : `${rateRaw}%`) : '';
+
   return {
     period: getCol(['期數', 'Period']),
     dueDate: normalizeIsoDate_(getCol(['還款日期', '繳款日', 'DueDate', 'Date'])),
-    days: getCol(['計息日數', 'Days']),
-    annualRate: String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim(),
+    annualRate,
     openingBalance: toNum(getCol(['期初本金餘額', '期初餘額', 'Opening'])),
-    payment: toNum(getCol(['每月還款額', '應繳', 'Payment'])),
-    interest: toNum(getCol(['償還利息', '利息部分', 'Interest'])),
-    principal: toNum(getCol(['償還本金', '本金部分', 'Principal'])),
+    payment,
+    interest,
+    principal,
     closingBalance: toNum(getCol(['期末剩餘本金', '期末餘額', 'Closing']))
   };
 }
