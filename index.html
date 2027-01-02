@@ -68,6 +68,15 @@
         <button id="exportCsvBtn" class="secondary" type="button">匯出 CSV</button>
         <button id="printBtn" class="secondary" type="button">列印/PDF</button>
       </div>
+
+      <div class="sidebar-footer">
+        <span class="kpi-label">外觀主題</span>
+        <div class="theme-switch" role="group" aria-label="外觀主題切換">
+          <button type="button" class="theme-btn active" data-theme-mode="system">系統</button>
+          <button type="button" class="theme-btn" data-theme-mode="light">淺色</button>
+          <button type="button" class="theme-btn" data-theme-mode="dark">深色</button>
+        </div>
+      </div>
     </aside>
 
     <main class="main-col">
@@ -408,17 +417,17 @@
                   <td id="payer2CumPayment" style="font-weight:700;">HK$0</td>
                   <td id="totalCumPayment" style="font-weight:700;">HK$0</td>
                 </tr>
-                <tr style="color:#64748b; font-size:12.5px;">
-                  <td style="padding-left:24px;">↳ 累計供款（本金）</td>
-                  <td id="payer1CumPrincipal" style="color:#64748b; font-size:12.5px;">HK$0</td>
-                  <td id="payer2CumPrincipal" style="color:#64748b; font-size:12.5px;">HK$0</td>
-                  <td id="totalCumPrincipal" style="color:#64748b; font-size:12.5px;">HK$0</td>
+                <tr class="sub-row">
+                  <td class="sub-label">↳ 累計供款（本金）</td>
+                  <td id="payer1CumPrincipal">HK$0</td>
+                  <td id="payer2CumPrincipal">HK$0</td>
+                  <td id="totalCumPrincipal">HK$0</td>
                 </tr>
-                <tr style="color:#64748b; font-size:12.5px;">
-                  <td style="padding-left:24px;">↳ 累計供款（利息）</td>
-                  <td id="payer1CumInterest" style="color:#64748b; font-size:12.5px;">HK$0</td>
-                  <td id="payer2CumInterest" style="color:#64748b; font-size:12.5px;">HK$0</td>
-                  <td id="totalCumInterest" style="color:#64748b; font-size:12.5px;">HK$0</td>
+                <tr class="sub-row">
+                  <td class="sub-label">↳ 累計供款（利息）</td>
+                  <td id="payer1CumInterest">HK$0</td>
+                  <td id="payer2CumInterest">HK$0</td>
+                  <td id="totalCumInterest">HK$0</td>
                 </tr>
                 <tr style="border-top:2px solid var(--border); border-bottom:2px solid var(--border);">
                   <td><strong>累計總支出</strong></td>
