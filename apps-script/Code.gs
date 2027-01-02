@@ -484,8 +484,9 @@ function mapScheduleRow_(headers, row) {
   const interest = toNum(getCol(['償還利息', '利息部分', 'Interest']));
   const principalRaw = getCol(['償還本金', '本金部分', 'Principal']);
   const principal = principalRaw !== '' ? toNum(principalRaw) : Number((payment - interest).toFixed(2));
-  const rateRaw = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
-  const annualRate = rateRaw ? (rateRaw.endsWith('%') ? rateRaw : `${rateRaw}%`) : '';
+  const annualRate = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
+  //const rateRaw = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
+  //const annualRate = rateRaw ? (rateRaw.endsWith('%') ? rateRaw : `${rateRaw}%`) : '';
 
   return {
     period: getCol(['期數', 'Period']),
