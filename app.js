@@ -1,8 +1,8 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'hk_wealth_snapshots_v12';
-  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v2';
+  const STORAGE_KEY = 'hk_wealth_snapshots_v13';
+  const PROP_STORAGE_KEY = 'hk_wealth_property_cfg_v3';
   const API_URL_KEY = 'hk_wealth_api_url_v1';
   const FX_CACHE_KEY = 'hk_wealth_fx_cache_v1';
   const HOLIDAY_CACHE_KEY = 'hk_wealth_holidays_v1';
@@ -44,7 +44,7 @@
   const loadHolidaySet = () => {
     const cached = safeJsonParse(safeStorageGet(HOLIDAY_CACHE_KEY), {});
     const dates = Array.isArray(cached?.dates) ? cached.dates : [];
-    return new Set(dates.map(d => String(d || '').trim()).filter(Boolean));
+    return new Set(dates.map(d => normalizeDateStr(d)).filter(Boolean));
   };
 
   const loadFxCache = () => {
@@ -182,18 +182,112 @@
   const setStatus = msg => { const el = $('statusBar'); if (el) el.textContent = msg; };
   const setSyncBadge = msg => { const el = $('syncBadge'); if (el) el.textContent = msg; };
 
-  function getTotalDownPrincipal() {
-    return Number(state.propCfg.payer1DownPrincipal || 0) + Number(state.propCfg.payer2DownPrincipal || 0);
+  function localDateStr(dateObj = new Date()) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: SYS_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(dateObj);
+      const y = parts.find(p => p.type === 'year')?.value;
+      const m = parts.find(p => p.type === 'month')?.value;
+      const d = parts.find(p => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch {}
+    return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
   }
 
-  function getPaidPrincipalTotal() {
-    return state.propCfg.payments.reduce((s, p) => s + Number(p.principal || 0), 0);
+  // 直接以字串解析 YYYY-MM-DD / YYYY/MM/DD，避免 UTC 時區偏移導致後退一天
+  function normalizeDateStr(val) {
+    if (!val) return '';
+    const s = String(val).trim();
+    const isoMatch = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+    if (isoMatch) {
+      return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+      const utcDt = new Date(s);
+      if (!isNaN(utcDt.getTime())) return localDateStr(utcDt);
+    }
+    return s;
   }
 
-  function getOwnPropertyContribution() {
-    const downPrincipal = Number(state.propCfg.payer1DownPrincipal || 0);
-    const paidPrincipal = getPaidPrincipalTotal();
-    return Math.max(0, downPrincipal + paidPrincipal);
+  function computeMortgageContributions(cutoffDate = '') {
+    const cfg = state.propCfg;
+    const p1ActualDown = Number(cfg.payer1DownPrincipal || 0) + Number(cfg.payer1DownMisc || 0) - Number(cfg.payer1Rebate || 0);
+    const p2ActualDown = Number(cfg.payer2DownPrincipal || 0) + Number(cfg.payer2DownMisc || 0) - Number(cfg.payer2Rebate || 0);
+
+    const cut = normalizeDateStr(cutoffDate);
+    const paidRows = (cfg.payments || []).filter(p => {
+      const d = normalizeDateStr(p.date);
+      if (!d) return false;
+      if (cut && d > cut) return false;
+      return true;
+    });
+
+    let p1CumPayment = 0;
+    let p2CumPayment = 0;
+    let p1CumPrincipal = 0;
+    let p2CumPrincipal = 0;
+    let p1CumInterest = 0;
+    let p2CumInterest = 0;
+    let totalPayment = 0;
+    let totalPrincipal = 0;
+    let totalInterest = 0;
+
+    paidRows.forEach(p => {
+      const p1Amt = Number(p.payer1Amt || 0);
+      const p2Amt = Number(p.payer2Amt || 0);
+      const payment = Number(p.payment || 0) || (p1Amt + p2Amt);
+      const interest = Number(p.interest || 0);
+      const principal = (p.principal !== '' && p.principal !== undefined && p.principal !== null)
+        ? Number(p.principal)
+        : Math.max(0, payment - interest);
+
+      p1CumPayment += p1Amt;
+      p2CumPayment += p2Amt;
+      totalPayment += payment;
+      totalPrincipal += principal;
+      totalInterest += interest;
+
+      if (payment > 0) {
+        const r1 = p1Amt / payment;
+        const r2 = p2Amt / payment;
+        p1CumPrincipal += r1 * principal;
+        p2CumPrincipal += r2 * principal;
+        p1CumInterest += r1 * interest;
+        p2CumInterest += r2 * interest;
+      }
+    });
+
+    const p1TotalSpent = p1ActualDown + p1CumPayment;
+    const p2TotalSpent = p2ActualDown + p2CumPayment;
+    const totalSpent = p1TotalSpent + p2TotalSpent;
+
+    const monthlySum = p1CumPayment + p2CumPayment;
+    const actualRatio1 = monthlySum > 0 ? (p1CumPayment / monthlySum) * 100 : Number(cfg.ratioPayer1 ?? 50);
+    const actualRatio2 = 100 - actualRatio1;
+
+    return {
+      p1ActualDown,
+      p2ActualDown,
+      totalActualDown: p1ActualDown + p2ActualDown,
+      p1CumPayment,
+      p2CumPayment,
+      totalCumPayment: monthlySum > 0 ? monthlySum : totalPayment,
+      p1CumPrincipal,
+      p2CumPrincipal,
+      totalCumPrincipal: totalPrincipal,
+      p1CumInterest,
+      p2CumInterest,
+      totalCumInterest: totalInterest,
+      p1TotalSpent,
+      p2TotalSpent,
+      totalSpent,
+      actualRatio1,
+      actualRatio2
+    };
+  }
+
+  function getOwnPropertyContribution(cutoffDate = '') {
+    const c = computeMortgageContributions(cutoffDate);
+    return Math.max(0, c.p1TotalSpent);
   }
 
   function sanitizeUsdToHkd(fx, allowOfflineFallback = false) {
@@ -208,47 +302,26 @@
     return 0;
   }
 
-  function localDateStr(dateObj = new Date()) {
-    try {
-      const parts = new Intl.DateTimeFormat('en-CA', { timeZone: SYS_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(dateObj);
-      const y = parts.find(p => p.type === 'year')?.value;
-      const m = parts.find(p => p.type === 'month')?.value;
-      const d = parts.find(p => p.type === 'day')?.value;
-      if (y && m && d) return `${y}-${m}-${d}`;
-    } catch {}
-    return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
-  }
-
-  function normalizeDateStr(val) {
-    if (!val) return '';
-    const s = String(val).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const m = s.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-    if (m) return `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}`;
-    const parsed = new Date(s);
-    if (!isNaN(parsed.getTime())) return localDateStr(parsed);
-    return s;
-  }
-
   function adjustDueDateBackward(isoDate) {
     const clean = normalizeDateStr(isoDate);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
     const [y, m, day] = clean.split('-').map(Number);
-    const dt = new Date(y, m - 1, day);
+    const dt = new Date(Date.UTC(y, m - 1, day));
     let guard = 0;
-    while ((dt.getDay() === 0 || state.hkHolidays.has(localDateStr(dt))) && guard < 14) {
-      dt.setDate(dt.getDate() - 1);
+    while ((dt.getUTCDay() === 0 || state.hkHolidays.has(dt.toISOString().slice(0, 10))) && guard < 14) {
+      dt.setUTCDate(dt.getUTCDate() - 1);
       guard++;
     }
-    return localDateStr(dt);
+    return dt.toISOString().slice(0, 10);
   }
 
   function addOneMonthAdjusted(isoDate) {
     const clean = normalizeDateStr(isoDate);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return '';
     const [y, m, day] = clean.split('-').map(Number);
-    const maxDay = new Date(y, m + 1, 0).getDate();
-    return adjustDueDateBackward(localDateStr(new Date(y, m, Math.min(day, maxDay))));
+    const maxDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const dt = new Date(Date.UTC(y, m, Math.min(day, maxDay)));
+    return adjustDueDateBackward(dt.toISOString().slice(0, 10));
   }
 
   function isTruthy(val) {
@@ -511,7 +584,7 @@
     const mortgageDebt = Number(src.mortgageDebt || 0);
     const cardDebt = cards.reduce((s, c) => s + (c.paid ? 0 : Number(c.balance || 0)), 0);
 
-    const ownPropVal = Number(src.ownPropVal ?? getOwnPropertyContribution());
+    const ownPropVal = Number(src.ownPropVal ?? getOwnPropertyContribution(snapDate));
     const totalAssets = cashTotal + equitiesVal + bondsVal + ownPropVal;
     const totalLiabilities = cardDebt;
     const netWorth = totalAssets - totalLiabilities;
@@ -526,7 +599,7 @@
 
   function getModeMetrics(snap, mode) {
     const liquidAssets = snap.cashTotal + snap.equitiesVal + snap.bondsVal;
-    const ownProp = Number(snap.ownPropVal ?? getOwnPropertyContribution());
+    const ownProp = Number(snap.ownPropVal ?? getOwnPropertyContribution(snap.snapDate));
     if (mode === 'exclude_property') {
       return { totalAssets: liquidAssets, totalLiabilities: snap.cardDebt, netWorth: liquidAssets - snap.cardDebt };
     }
@@ -969,9 +1042,8 @@
     const p2Rebate = Number(state.propCfg.payer2Rebate || 0);
     const totalRebate = p1Rebate + p2Rebate;
 
-    const p1ActualDown = p1DownTotal - p1Rebate;
-    const p2ActualDown = p2DownTotal - p2Rebate;
-    const totalActualDown = p1ActualDown + p2ActualDown;
+    const cutoff = normalizeDateStr($('snapDate')?.value) || localDateStr();
+    const c = computeMortgageContributions(cutoff);
 
     if ($('totalDownPrincipal')) $('totalDownPrincipal').textContent = fmtHkd(totalDownPrin);
     if ($('totalDownMisc')) $('totalDownMisc').textContent = fmtHkd(totalDownMisc);
@@ -979,22 +1051,35 @@
     if ($('payer2DownTotal')) $('payer2DownTotal').textContent = fmtHkd(p2DownTotal);
     if ($('totalDownAll')) $('totalDownAll').textContent = fmtHkd(totalDownAll);
     if ($('totalRebate')) $('totalRebate').textContent = fmtHkd(totalRebate);
-    if ($('payer1ActualDown')) $('payer1ActualDown').textContent = fmtHkd(p1ActualDown);
-    if ($('payer2ActualDown')) $('payer2ActualDown').textContent = fmtHkd(p2ActualDown);
-    if ($('totalActualDown')) $('totalActualDown').textContent = fmtHkd(totalActualDown);
+    if ($('payer1ActualDown')) $('payer1ActualDown').textContent = fmtHkd(c.p1ActualDown);
+    if ($('payer2ActualDown')) $('payer2ActualDown').textContent = fmtHkd(c.p2ActualDown);
+    if ($('totalActualDown')) $('totalActualDown').textContent = fmtHkd(c.totalActualDown);
 
-    const paidPrincipal = getPaidPrincipalTotal();
-    const paidInterest = state.propCfg.payments.reduce((s, p) => s + Number(p.interest || 0), 0);
+    if ($('payer1CumPayment')) $('payer1CumPayment').textContent = fmtHkd(c.p1CumPayment);
+    if ($('payer2CumPayment')) $('payer2CumPayment').textContent = fmtHkd(c.p2CumPayment);
+    if ($('totalCumPayment')) $('totalCumPayment').textContent = fmtHkd(c.totalCumPayment);
+
+    if ($('payer1CumPrincipal')) $('payer1CumPrincipal').textContent = fmtHkd(c.p1CumPrincipal);
+    if ($('payer2CumPrincipal')) $('payer2CumPrincipal').textContent = fmtHkd(c.p2CumPrincipal);
+    if ($('totalCumPrincipal')) $('totalCumPrincipal').textContent = fmtHkd(c.totalCumPrincipal);
+
+    if ($('payer1CumInterest')) $('payer1CumInterest').textContent = fmtHkd(c.p1CumInterest);
+    if ($('payer2CumInterest')) $('payer2CumInterest').textContent = fmtHkd(c.p2CumInterest);
+    if ($('totalCumInterest')) $('totalCumInterest').textContent = fmtHkd(c.totalCumInterest);
+
+    if ($('payer1TotalSpent')) $('payer1TotalSpent').textContent = fmtHkd(c.p1TotalSpent);
+    if ($('payer2TotalSpent')) $('payer2TotalSpent').textContent = fmtHkd(c.p2TotalSpent);
+    if ($('totalSpentAll')) $('totalSpentAll').textContent = fmtHkd(c.totalSpent);
+
     const totalSchedInterest = state.propCfg.schedule.reduce((s, r) => s + Number(r.interest || 0), 0);
-    const remainingInterest = Math.max(0, totalSchedInterest - paidInterest);
+    const remainingInterest = Math.max(0, totalSchedInterest - c.totalCumInterest);
 
     const latestPayment = state.propCfg.payments[state.propCfg.payments.length - 1];
     const closingBal = latestPayment && Number(latestPayment.closingBalance || 0) > 0
       ? Number(latestPayment.closingBalance)
-      : Math.max(0, loanPrincipalTotal - paidPrincipal);
+      : Math.max(0, loanPrincipalTotal - c.totalCumPrincipal);
 
     if ($('mortgageDebt')) $('mortgageDebt').value = closingBal.toFixed(0);
-    const totalPrincipalPaid = totalDownPrin + paidPrincipal;
 
     if ($('scheduleStatusBadge')) {
       $('scheduleStatusBadge').textContent = state.propCfg.schedule.length
@@ -1007,10 +1092,10 @@
         ['樓價 / 估值 (HK$)', fmtHkd(pv), ''],
         ['貸款本金總額 (HK$)', fmtHkd(loanPrincipalTotal), ''],
         ['全期利息（還款表加總）', fmtHkd(totalSchedInterest), 'neg'],
-        ['本金數目（首期+已償還本金）', fmtHkd(totalPrincipalPaid), 'pos'],
+        ['累計償還本金（供款紀錄）', fmtHkd(c.totalCumPrincipal), 'pos'],
         ['剩餘利息（全期-已償還利息）', fmtHkd(remainingInterest), 'neg'],
-        ['本人計入淨資產（本金首期+已還本金）', fmtHkd(getOwnPropertyContribution()), 'pos']
-      ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
+        ['本人計入淨資產（供款人1累計總支出）', fmtHkd(c.p1TotalSpent), 'pos']
+      ].map(([l, v, cTxt]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${cTxt}">${v}</div></div>`).join('');
     }
 
     const p1Name = state.propCfg.payer1Name || '自己';
@@ -1018,20 +1103,16 @@
     if ($('thPayer1Amt')) $('thPayer1Amt').textContent = `${p1Name}供款`;
     if ($('thPayer2Amt')) $('thPayer2Amt').textContent = `${p2Name}供款`;
 
-    const p1MonthlySum = state.propCfg.payments.reduce((s, p) => s + Number(p.payer1Amt || 0), 0);
-    const p2MonthlySum = state.propCfg.payments.reduce((s, p) => s + Number(p.payer2Amt || 0), 0);
-    const p1Total = p1ActualDown + p1MonthlySum;
-    const p2Total = p2ActualDown + p2MonthlySum;
-    const grand = p1Total + p2Total;
-    const p1Pct = grand > 0 ? (p1Total / grand) * 100 : 50;
-    const p2Pct = grand > 0 ? (p2Total / grand) * 100 : 50;
+    const grand = c.totalSpent;
+    const p1Pct = grand > 0 ? (c.p1TotalSpent / grand) * 100 : 50;
+    const p2Pct = grand > 0 ? (c.p2TotalSpent / grand) * 100 : 50;
 
     if ($('contributionSummaryGrid')) {
       $('contributionSummaryGrid').innerHTML = [
-        [`${p1Name} 累計總供款`, `${fmtHkd(p1Total)} (${p1Pct.toFixed(1)}%)`, ''],
-        [`${p2Name} 累計總供款`, `${fmtHkd(p2Total)} (${p2Pct.toFixed(1)}%)`, ''],
-        ['兩人差距 (50:50 目標)', fmtHkd(Math.abs(p1Total - p2Total)), '']
-      ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
+        [`${p1Name} 累計總支出`, `${fmtHkd(c.p1TotalSpent)} (${p1Pct.toFixed(1)}%)`, ''],
+        [`${p2Name} 累計總支出`, `${fmtHkd(c.p2TotalSpent)} (${p2Pct.toFixed(1)}%)`, ''],
+        ['實際供款比例（供款紀錄）', `${c.actualRatio1.toFixed(1)}% : ${c.actualRatio2.toFixed(1)}%`, '']
+      ].map(([l, v, cTxt]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${cTxt}">${v}</div></div>`).join('');
     }
 
     const ratio1 = Number(state.propCfg.ratioPayer1 ?? 50);
@@ -1050,7 +1131,7 @@
         : `按目前比例計算的每月預計還款額：${p1Name} ${fmtHkd(avgMonthlyPayment * ratio1 / 100)} / ${p2Name} ${fmtHkd(avgMonthlyPayment * ratio2 / 100)}`;
     }
 
-    const diff = p1Total - p2Total;
+    const diff = c.p1TotalSpent - c.p2TotalSpent;
     const monthlyDelta = avgMonthlyPayment * ((ratio1 - ratio2) / 100);
     const projEl = $('balanceProjectionText');
     if (projEl) {
@@ -1176,7 +1257,7 @@
     ];
     if (mode !== 'exclude_property') {
       const pv = Number(latest.ownPropVal || 0);
-      pieItems.push({ label: '物業（本人本金權益）', hkdValue: pv, dualText: fmtHkd(pv) });
+      pieItems.push({ label: '物業（本人累計總支出）', hkdValue: pv, dualText: fmtHkd(pv) });
     }
     drawPie('pieChart', 'pieLegend', pieItems, it => dispCcy === 'DUAL' ? it.dualText : fmtCcy(convertAmount(it.hkdValue, 'HKD', overviewCcy, usdFx), overviewCcy));
 
@@ -1211,7 +1292,7 @@
 
   function collectSnapshot() {
     const dStr = normalizeDateStr($('snapDate')?.value) || localDateStr();
-    const ownPropVal = getOwnPropertyContribution();
+    const ownPropVal = getOwnPropertyContribution(dStr);
     return computeSnapshot({
       snapDate: dStr,
       propertyVal: Number($('propertyVal')?.value || 0),
@@ -1299,7 +1380,7 @@
     if (state.pendingDeleteDate !== d) {
       state.pendingDeleteDate = d;
       if (btnEl) btnEl.textContent = `再按確認刪除 ${d}`;
-      setStatus(`請在 3 秒內再按一次刪除鍵以確認刪除 ${d} 快照與所有明細。`);
+      setStatus(`請在 3 秒內再按一次刪除鍵以確認刪除 ${d} 快照、明細及後台按揭設定。`);
       clearTimeout(state.pendingDeleteTimer);
       state.pendingDeleteTimer = setTimeout(() => {
         state.pendingDeleteDate = '';
@@ -1314,7 +1395,12 @@
     if (btnEl && btnEl.id === 'globalDeleteSnapBtn') btnEl.textContent = '刪除此快照';
 
     const prevSnapshots = [...state.snapshots];
+    const prevPropCfg = JSON.parse(JSON.stringify(state.propCfg));
+
     state.snapshots = state.snapshots.filter(x => normalizeDateStr(x.snapDate) !== d);
+    state.propCfg = defaultPropCfg();
+    savePropCfg();
+    applyPropCfgToInputs();
     safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
     renderAll();
 
@@ -1324,21 +1410,24 @@
         const res = await fetch(state.apiUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'deleteSnapshot', snapDate: d })
+          body: JSON.stringify({ action: 'deleteSnapshot', snapDate: d, clearMortgage: true })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data.ok !== true) throw new Error(data.error || `HTTP ${res.status}`);
         setSyncBadge('已同步');
-        setStatus(`已同步刪除 ${d} 快照與明細。`);
+        setStatus(`已同步刪除 ${d} 快照、明細並清空按揭設定。`);
       } catch (err) {
         state.snapshots = prevSnapshots;
+        state.propCfg = prevPropCfg;
+        savePropCfg();
+        applyPropCfgToInputs();
         safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
         renderAll();
         setSyncBadge('刪除失敗');
         setStatus(`雲端刪除失敗（已還原）：${err.message}`);
       }
     } else {
-      setStatus(`已從本機刪除 ${d} 快照。`);
+      setStatus(`已從本機刪除 ${d} 快照並清空按揭設定。`);
     }
   }
 
@@ -1398,16 +1487,18 @@
         state.trades = dedupeTrades(latest.trades);
         state.dividends = dedupeDividends(latest.dividends);
       }
-      if (Array.isArray(data.mortgageSchedule) && data.mortgageSchedule.length) {
+      if (Array.isArray(data.mortgageSchedule)) {
         state.propCfg.schedule = data.mortgageSchedule.map(r => ({
           ...r,
+          dueDate: normalizeDateStr(r.dueDate),
           annualRate: formatRatePercent(r.annualRate)
         }));
       }
-      if (Array.isArray(data.mortgagePayments) && data.mortgagePayments.length) {
+      if (Array.isArray(data.mortgagePayments)) {
         state.propCfg.payments = data.mortgagePayments.map(p => ({
           ...p,
           rowId: p.rowId || uid(),
+          date: normalizeDateStr(p.date),
           annualRate: formatRatePercent(p.annualRate)
         }));
       }
@@ -1677,7 +1768,7 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || '解析失敗');
       state.propCfg.schedule = Array.isArray(data.schedule)
-        ? data.schedule.map(r => ({ ...r, annualRate: formatRatePercent(r.annualRate) }))
+        ? data.schedule.map(r => ({ ...r, dueDate: normalizeDateStr(r.dueDate), annualRate: formatRatePercent(r.annualRate) }))
         : [];
       savePropCfg();
       renderPropertySummaryAndContribution();
@@ -1953,6 +2044,11 @@
 
     document.addEventListener('change', e => {
       const t = e.target;
+      if (t?.id === 'snapDate') {
+        renderPropertySummaryAndContribution();
+        renderOverview();
+        return;
+      }
       if (t?.dataset?.pkind === 'mp') {
         savePropCfg();
         renderPropertySummaryAndContribution();
@@ -2122,7 +2218,7 @@
       if ($('tzBadge')) $('tzBadge').textContent = SYS_TZ;
       applyPropCfgToInputs();
 
-      const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v11') || safeStorageGet('hk_wealth_snapshots_v10');
+      const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v12') || safeStorageGet('hk_wealth_snapshots_v11');
       const parsed = safeJsonParse(raw, []);
       state.snapshots = Array.isArray(parsed) ? parsed.map(computeSnapshot) : [];
       const latest = state.snapshots[state.snapshots.length - 1];
