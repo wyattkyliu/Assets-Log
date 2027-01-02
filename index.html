@@ -18,7 +18,8 @@
       <button id="drawerToggleBtn" class="secondary" type="button" aria-label="切換截數快照選單" title="切換截數快照選單">☰</button>
       <h1>個人資產追蹤</h1>
     </div>
-    <div class="header-left">
+    <div class="header-right">
+      <span id="statusBar" class="header-status-pill" aria-live="polite"></span>
       <span id="tzBadge" class="sync-badge"></span>
       <span id="syncBadge" class="sync-badge">待同步</span>
     </div>
@@ -70,8 +71,6 @@
     </aside>
 
     <main class="main-col">
-      <p class="kpi-label" id="statusBar" style="margin:0 0 10px 0; min-height:18px;"></p>
-
       <nav class="tabs no-print" id="mainTabs">
         <button type="button" class="secondary tab-overview active-tab" data-view="overview">總覽</button>
         <button type="button" class="secondary tab-item" data-view="bank">銀行戶口</button>
@@ -138,9 +137,9 @@
                   <th class="sticky-col bank-col-alias sortable" data-sort="bank:alias">戶口別名</th>
                   <th class="sticky-col-2 bank-col-last4 sortable" data-sort="bank:last4">尾數(4碼)</th>
                   <th style="width:28px"></th>
+                  <th class="sortable" data-sort="bank:balance">結餘</th>
                   <th class="sortable" data-sort="bank:bucket">類別</th>
                   <th class="sortable" data-sort="bank:ccy">幣種</th>
-                  <th class="sortable" data-sort="bank:balance">結餘</th>
                   <th class="sortable" data-sort="bank:fxRate">匯率→HKD</th>
                   <th class="sortable" data-sort="bank:hkdVal">折合 HKD</th>
                   <th>操作</th>
@@ -222,8 +221,13 @@
 
         <div class="card">
           <div class="card-head">
-            <h2>持倉明細與盈虧（全部合併顯示 · 點擊股票列檢視流水帳）</h2>
+            <h2>持倉明細與盈虧（點擊股票列檢視流水帳）</h2>
             <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <select id="marketFilterSelect" title="市場篩選">
+                <option value="ALL">全部市場</option>
+                <option value="HK">只顯示港股</option>
+                <option value="US">只顯示美股</option>
+              </select>
               <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted);">
                 <input type="checkbox" id="showZeroQtyCheckbox" /> 顯示持倉為 0 的股票
               </label>
@@ -248,6 +252,7 @@
                   <th class="sortable" data-sort="eq:posPnlDisp">持倉盈虧</th>
                   <th class="sortable" data-sort="eq:unrealizedDisp">未實現盈虧</th>
                   <th class="sortable" data-sort="eq:realizedDisp">已實現盈虧</th>
+                  <th class="sortable" data-sort="eq:totalFeeDisp">累計手續費</th>
                   <th class="sortable" data-sort="eq:todayPnlDisp">今日盈虧</th>
                   <th class="sortable" data-sort="eq:pct">佔比</th>
                   <th>操作</th>
@@ -264,17 +269,17 @@
             <button type="button" class="secondary" id="closeLedgerBtn">關閉面板</button>
           </div>
           <div class="kpi-grid" id="stockLedgerSummary"></div>
-          <h3 style="margin:8px 0 6px; font-size:14px;">買賣紀錄與逐筆已實現價差</h3>
+          <h3 style="margin:8px 0 6px; font-size:14px;">買賣紀錄與逐筆平倉價差</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>日期</th><th>戶口</th><th>方向</th><th>數量</th><th>成交價</th><th>手續費</th><th id="ledgerRealizedCol">已實現價差</th></tr></thead>
+              <thead><tr><th>日期</th><th>戶口</th><th>方向</th><th>數量</th><th>成交價</th><th>手續費</th><th id="ledgerRealizedCol">平倉價差</th></tr></thead>
               <tbody id="ledgerTradesBody"></tbody>
             </table>
           </div>
-          <h3 style="margin:12px 0 6px; font-size:14px;">股息紀錄與淨股息</h3>
+          <h3 style="margin:12px 0 6px; font-size:14px;">派息／以股代息／紅股紀錄</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>日期</th><th>戶口</th><th>原幣種</th><th>股息總額</th><th>手續費</th><th id="ledgerDivCol">淨股息</th></tr></thead>
+              <thead><tr><th>日期</th><th>戶口</th><th>類型</th><th>原幣種</th><th>股息總額</th><th>配發股數</th><th>換股價</th><th>手續費</th><th id="ledgerDivCol">現金淨股息</th><th>備註</th></tr></thead>
               <tbody id="ledgerDividendsBody"></tbody>
             </table>
           </div>
@@ -282,7 +287,7 @@
 
         <div class="card">
           <div class="card-head">
-            <h2>買賣紀錄（計算已實現盈虧、平均成本與持倉數量）</h2>
+            <h2>買賣紀錄（計算平均成本與持倉數量；手續費獨立累計）</h2>
             <button type="button" class="secondary" id="addTradeBtn">+ 新增買賣</button>
           </div>
           <div class="table-wrap">
@@ -295,12 +300,28 @@
 
         <div class="card">
           <div class="card-head">
-            <h2>派息與手續費紀錄（計入已實現盈虧）</h2>
-            <button type="button" class="secondary" id="addDividendBtn">+ 新增派息</button>
+            <h2>派息 / 以股代息 / 發紅股紀錄</h2>
+            <button type="button" class="secondary" id="addDividendBtn">+ 新增派息/股息</button>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>日期</th><th>戶口</th><th>代號</th><th>幣種</th><th>股息總額</th><th>手續費</th><th>淨股息</th><th>操作</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>戶口</th>
+                  <th>市場</th>
+                  <th>代號</th>
+                  <th>類型</th>
+                  <th>幣種</th>
+                  <th>股息總額</th>
+                  <th>配發股數</th>
+                  <th>換股價</th>
+                  <th>手續費</th>
+                  <th>現金淨額</th>
+                  <th>備註</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
               <tbody id="dividendRowsBody"></tbody>
             </table>
           </div>
@@ -313,7 +334,6 @@
           <div class="form-grid">
             <label>物業樓價 / 估值 (HK$) <input type="number" step="0.01" inputmode="decimal" id="propertyVal" value="0" /></label>
             <label>按揭成數 (%) <input type="number" step="0.1" min="0" max="100" inputmode="decimal" id="mortgageLtv" value="80" /></label>
-            <label>自動計算貸款額 (HK$) <input type="number" step="0.01" id="mortgageLoanAmount" readonly /></label>
             <label>未償還按揭本金 (HK$) <input type="number" step="0.01" inputmode="decimal" id="mortgageDebt" value="0" /></label>
           </div>
           <div class="kpi-grid" id="propertySummaryGrid" style="margin-top:14px;"></div>
@@ -324,7 +344,7 @@
             <h2>還款表抓取（PDF / Excel / CSV / Google Sheet）</h2>
             <span id="scheduleStatusBadge" class="kpi-label">尚未抓取還款表</span>
           </div>
-          <p class="kpi-label" style="margin:0 0 10px 0;">僅於後台抓取每期應繳還款額（本金、利息）與繳款日，不會抓取或顯示戶口號碼、地址、姓名等敏感資料。</p>
+          <p class="kpi-label" style="margin:0 0 10px 0;">僅於後台抓取期數、還款日期、計息日數、適用年利率、期初本金餘額、每月還款額、償還利息、償還本金與期末剩餘本金。</p>
           <div class="form-grid">
             <label>上載還款表檔案（.pdf / .xlsx / .xls / .csv）
               <input type="file" id="scheduleFileInput" accept=".pdf,.xlsx,.xls,.csv" />
@@ -370,9 +390,14 @@
               <thead>
                 <tr>
                   <th>供款日期</th>
-                  <th>當月應繳總額</th>
-                  <th>本金部分</th>
-                  <th>利息部分</th>
+                  <th>期數</th>
+                  <th>計息日數</th>
+                  <th>適用年利率</th>
+                  <th>期初本金餘額</th>
+                  <th>每月還款額</th>
+                  <th>償還利息</th>
+                  <th>償還本金</th>
+                  <th>期末剩餘本金</th>
                   <th id="thPayer1Amt">自己供款</th>
                   <th id="thPayer2Amt">另一人供款</th>
                   <th>操作</th>
