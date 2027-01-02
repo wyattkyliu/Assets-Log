@@ -204,7 +204,6 @@
     return Number(amount || 0);
   }
 
-  // 核心：平均成本不含手續費；以股代息與發紅股自動併入持倉數量與平均成本；手續費獨立累計
   function computeTradeLedger(trades = [], dividends = []) {
     const events = [];
     (trades || []).forEach(t => {
@@ -326,6 +325,7 @@
         avgCost: p.avgCost,
         price: Number(man?.price || p.avgCost || 0),
         prevClose: Number(man?.prevClose || man?.price || p.avgCost || 0),
+        manualTotalFee: Number(man?.manualTotalFee || 0),
         fxRate: p.market === 'US' ? sanitizeUsdToHkd(man?.fxRate || getDefaultUsdFx()) : 1,
         _origin: 'trade'
       });
@@ -334,13 +334,14 @@
     manualMap.forEach((e, key) => {
       if (seen.has(key)) return;
       if (e._origin === 'trade' && !hasAnyTrade[key]) return;
-      out.push({ ...e, fxRate: e.market === 'US' ? sanitizeUsdToHkd(e.fxRate) : 1, _origin: 'manual' });
+      out.push({
+        ...e,
+        manualTotalFee: Number(e.manualTotalFee || 0),
+        fxRate: e.market === 'US' ? sanitizeUsdToHkd(e.fxRate) : 1,
+        _origin: 'manual'
+      });
     });
     return out;
-  }
-
-  function getCurrentCardDebtHkd() {
-    return dedupeCards(state.cards).reduce((s, c) => s + (isTruthy(c.paid) ? 0 : Number(c.balance || 0)), 0);
   }
 
   function computeSnapshot(raw) {
@@ -373,6 +374,7 @@
         ...e,
         market: m,
         ticker: String(e.ticker || '').trim().toUpperCase(),
+        manualTotalFee: Number(e.manualTotalFee || 0),
         fxRate: m === 'US' ? sanitizeUsdToHkd(e.fxRate) : 1
       };
     }));
@@ -501,7 +503,6 @@
     });
   }
 
-  // 銀行戶口：「結餘」放在第三欄拖曳手柄之後
   function renderBankView() {
     const el = $('depositRowsBody');
     if (!el) return;
@@ -588,7 +589,7 @@
     const [market, ticker] = state.selectedLedgerKey.split(':');
     const dispCcy = state.equityDisplayCcy;
     const eq = getMergedEquities(state.equities, state.trades, state.dividends)
-      .find(x => String(x.market || 'HK').toUpperCase() === market && String(x.ticker || '').trim() === ticker) || { market, ticker, fxRate: getDefaultUsdFx(), shares: 0, price: 0, avgCost: 0 };
+      .find(x => String(x.market || 'HK').toUpperCase() === market && String(x.ticker || '').trim() === ticker) || { market, ticker, fxRate: getDefaultUsdFx(), shares: 0, price: 0, avgCost: 0, manualTotalFee: 0 };
     const usdFx = sanitizeUsdToHkd(eq.fxRate || getDefaultUsdFx());
     const nativeCcy = market === 'US' ? 'USD' : 'HKD';
 
@@ -607,7 +608,8 @@
 
     const tradeFeeNative = tradeFees[state.selectedLedgerKey] || 0;
     const divFeeNative = convertAmount(divFeeHkd[ticker] || 0, 'HKD', nativeCcy, usdFx);
-    const totalFeeDisp = dispCcy === 'DUAL' ? (tradeFeeNative + divFeeNative) : convertAmount(tradeFeeNative + divFeeNative, nativeCcy, dispCcy, usdFx);
+    const manualFeeNative = Number(eq.manualTotalFee || 0);
+    const totalFeeDisp = dispCcy === 'DUAL' ? (tradeFeeNative + divFeeNative + manualFeeNative) : convertAmount(tradeFeeNative + divFeeNative + manualFeeNative, nativeCcy, dispCcy, usdFx);
     const posPnlDisp = realizedDisp + unrealizedDisp - totalFeeDisp;
 
     if ($('stockLedgerTitle')) $('stockLedgerTitle').textContent = `${ticker} (${market}) ${eq.name || state.quoteNames[ticker] || ''} — 盈虧流水帳（${sumLabelCcy}）`;
@@ -617,7 +619,7 @@
       $('stockLedgerSummary').innerHTML = [
         ['已實現盈虧（含現金分紅）', fmtCcy(realizedDisp, sumLabelCcy), realizedDisp >= 0 ? 'pos' : 'neg'],
         ['未實現盈虧', fmtCcy(unrealizedDisp, sumLabelCcy), unrealizedDisp >= 0 ? 'pos' : 'neg'],
-        ['累計手續費（買賣+派息）', fmtCcy(totalFeeDisp, sumLabelCcy), 'neg'],
+        ['累計手續費（含手動/買賣/派息）', fmtCcy(totalFeeDisp, sumLabelCcy), 'neg'],
         ['持倉盈虧（已+未-手續費）', fmtCcy(posPnlDisp, sumLabelCcy), posPnlDisp >= 0 ? 'pos' : 'neg']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
@@ -689,7 +691,8 @@
 
       const tradeFeeNative = tradeFees[`${market}:${ticker}`] || 0;
       const divFeeNative = convertAmount(divFeeHkd[ticker] || 0, 'HKD', nativeCcy, fx);
-      const totalFeeNative = tradeFeeNative + divFeeNative;
+      const manualFeeNative = Number(e.manualTotalFee || 0);
+      const totalFeeNative = tradeFeeNative + divFeeNative + manualFeeNative;
 
       const posPnlNative = realizedNative + unrealizedNative - totalFeeNative;
       const todayPnlNative = (price - prevClose) * shares;
@@ -767,7 +770,7 @@
             <td class="${e.posPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.posPnlDisp, e.rowFmtCcy)}</td>
             <td class="${e.unrealizedDisp>=0?'pos':'neg'}">${fmtCcy(e.unrealizedDisp, e.rowFmtCcy)}</td>
             <td class="${e.realizedDisp>=0?'pos':'neg'}">${fmtCcy(e.realizedDisp, e.rowFmtCcy)}</td>
-            <td class="neg">${fmtCcy(e.totalFeeDisp, e.rowFmtCcy)}</td>
+            <td>${isTradeDerived ? `<span class="neg">${fmtCcy(e.totalFeeDisp, e.rowFmtCcy)}</span>` : `<input type="number" step="0.01" inputmode="decimal" style="width:76px" value="${e.manualTotalFee || 0}" data-kind="e" data-id="${e.rowId}" data-f="manualTotalFee" />`}</td>
             <td class="${e.todayPnlDisp>=0?'pos':'neg'}">${fmtCcy(e.todayPnlDisp, e.rowFmtCcy)}</td>
             <td>${e.pct.toFixed(1)}%</td>
             <td>${isTradeDerived ? '<span class="kpi-label">買賣連動</span>' : `<button type="button" class="secondary" data-del="e:${e.rowId}">移除</button>`}</td>
@@ -821,6 +824,32 @@
     renderStockLedgerPanel();
   }
 
+  function buildScheduleSegmentsText(schedule, ratio1, p1Name, p2Name) {
+    if (!Array.isArray(schedule) || !schedule.length) return '';
+    const r1 = ratio1 / 100;
+    const r2 = (100 - ratio1) / 100;
+    const segments = [];
+    schedule.forEach((row, idx) => {
+      const payment = Number(row.payment || 0);
+      const period = row.period || (idx + 1);
+      const prev = segments[segments.length - 1];
+      if (prev && Math.abs(prev.payment - payment) < 0.01) {
+        prev.end = period;
+      } else {
+        segments.push({ start: period, end: period, payment });
+      }
+    });
+    if (segments.length === 1) {
+      const p = segments[0].payment;
+      return `按目前比例計算的每月預計還款額：${p1Name} ${fmtHkd(p * r1)} / ${p2Name} ${fmtHkd(p * r2)}（每月總額 ${fmtHkd(p)}）`;
+    }
+    const parts = segments.map(s => {
+      const range = s.start === s.end ? `第 ${s.start} 期` : `第 ${s.start} 到 ${s.end} 期`;
+      return `${range}供款額為 ${fmtHkd(s.payment)}（${p1Name} ${fmtHkd(s.payment * r1)} / ${p2Name} ${fmtHkd(s.payment * r2)}）`;
+    });
+    return `各期供款額不同：${parts.join('；')}`;
+  }
+
   function renderPropertySummaryAndContribution() {
     const pv = Number($('propertyVal')?.value || 0);
     const ltv = Math.min(100, Math.max(0, Number($('mortgageLtv')?.value ?? state.propCfg.ltv ?? 80)));
@@ -833,12 +862,13 @@
     const totalSchedInterest = state.propCfg.schedule.reduce((s, r) => s + Number(r.interest || 0), 0);
     const remainingInterest = Math.max(0, totalSchedInterest - paidInterest);
 
-    // 若有還款紀錄的「償還本金」，自動重算未償還按揭本金
-    if (paidPrincipal > 0 && $('mortgageDebt') && document.activeElement !== $('mortgageDebt')) {
-      $('mortgageDebt').value = Math.max(0, loanPrincipalTotal - paidPrincipal).toFixed(0);
-    }
-    const md = Number($('mortgageDebt')?.value || 0);
-    const totalPrincipalPaid = downPaymentTotal + Math.max(paidPrincipal, Math.max(0, loanPrincipalTotal - md));
+    const latestPayment = state.propCfg.payments[state.propCfg.payments.length - 1];
+    const closingBal = latestPayment && Number(latestPayment.closingBalance || 0) > 0
+      ? Number(latestPayment.closingBalance)
+      : Math.max(0, loanPrincipalTotal - paidPrincipal);
+
+    if ($('mortgageDebt')) $('mortgageDebt').value = closingBal.toFixed(0);
+    const totalPrincipalPaid = downPaymentTotal + Math.max(paidPrincipal, Math.max(0, loanPrincipalTotal - closingBal));
 
     if ($('scheduleStatusBadge')) {
       $('scheduleStatusBadge').textContent = state.propCfg.schedule.length
@@ -881,13 +911,19 @@
 
     const ratio1 = Number(state.propCfg.ratioPayer1 ?? 50);
     const ratio2 = 100 - ratio1;
-    if ($('sliderPayer1Label')) $('sliderPayer1Label').textContent = `${p1Name}：${ratio1}%`;
-    if ($('sliderPayer2Label')) $('sliderPayer2Label').textContent = `${p2Name}：${ratio2}%`;
-    if ($('contribRatioSlider') && document.activeElement !== $('contribRatioSlider')) $('contribRatioSlider').value = ratio1;
-
     const avgMonthlyPayment = state.propCfg.schedule.length
       ? Number(state.propCfg.schedule[0].payment || 0)
       : (state.propCfg.payments.length ? Number(state.propCfg.payments[state.propCfg.payments.length - 1].payment || 0) : 0);
+
+    if ($('sliderPayer1Label')) $('sliderPayer1Label').textContent = `${p1Name}：${ratio1}%（${fmtHkd(avgMonthlyPayment * ratio1 / 100)}/月）`;
+    if ($('sliderPayer2Label')) $('sliderPayer2Label').textContent = `${p2Name}：${ratio2}%（${fmtHkd(avgMonthlyPayment * ratio2 / 100)}/月）`;
+    if ($('contribRatioSlider') && document.activeElement !== $('contribRatioSlider')) $('contribRatioSlider').value = ratio1;
+
+    if ($('sliderMonthlyEstimate')) {
+      $('sliderMonthlyEstimate').textContent = state.propCfg.schedule.length
+        ? buildScheduleSegmentsText(state.propCfg.schedule, ratio1, p1Name, p2Name)
+        : `按目前比例計算的每月預計還款額：${p1Name} ${fmtHkd(avgMonthlyPayment * ratio1 / 100)} / ${p2Name} ${fmtHkd(avgMonthlyPayment * ratio2 / 100)}`;
+    }
 
     const diff = p1Total - p2Total;
     const monthlyDelta = avgMonthlyPayment * ((ratio1 - ratio2) / 100);
@@ -920,13 +956,13 @@
         <td><input type="number" step="1" inputmode="numeric" style="width:62px" value="${p.period ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="period" /></td>
         <td><input type="number" step="1" inputmode="numeric" style="width:68px" value="${p.days ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="days" /></td>
         <td><input type="text" style="width:76px" placeholder="例: 3.625%" value="${p.annualRate ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="annualRate" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.openingBalance ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="openingBalance" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:98px" value="${p.payment ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.interest ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="interest" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.principal ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="principal" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.closingBalance ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="closingBalance" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:96px" value="${p.payer1Amt ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer1Amt" /></td>
-        <td><input type="number" step="0.01" inputmode="decimal" style="width:96px" value="${p.payer2Amt ?? 0}" data-pkind="mp" data-id="${p.rowId}" data-f="payer2Amt" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.openingBalance ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="openingBalance" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:98px" value="${p.payment ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="payment" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.interest ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="interest" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:92px" value="${p.principal ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="principal" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:104px" value="${p.closingBalance ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="closingBalance" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:96px" value="${p.payer1Amt ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="payer1Amt" /></td>
+        <td><input type="number" step="0.01" inputmode="decimal" style="width:96px" value="${p.payer2Amt ?? ''}" data-pkind="mp" data-id="${p.rowId}" data-f="payer2Amt" /></td>
         <td><button type="button" class="secondary" data-del="mp:${p.rowId}">移除</button></td>
       </tr>
     `).join('');
@@ -1065,7 +1101,7 @@
         return { ...c, dueDate, repayDate, paid };
       })),
       brokerCash: dedupeBrokerCash(state.brokerCash),
-      equities: dedupeEquities(state.equities.map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase() }))),
+      equities: dedupeEquities(state.equities.map(e => ({ ...e, ticker: String(e.ticker || '').trim().toUpperCase(), manualTotalFee: Number(e.manualTotalFee || 0) }))),
       trades: dedupeTrades(state.trades.map(t => ({ ...t, date: normalizeDateStr(t.date), ticker: String(t.ticker || '').trim().toUpperCase() }))),
       dividends: dedupeDividends(state.dividends.map(v => ({
         ...v,
@@ -1242,7 +1278,6 @@
     } catch {}
   }
 
-  // 修復第 14 項：選擇非 HKD/USD 外幣（如 CNY/JPY）時，不使用 sanitizeUsdToHkd，直接抓正確幣種匯率
   async function fetchSingleFx(ccy, rowId = null) {
     const code = String(ccy || 'HKD').toUpperCase();
     if (code === 'HKD') {
@@ -1296,8 +1331,8 @@
       const idx = state.equities.findIndex(x => String(x.ticker).trim().toUpperCase() === clean && String(x.market || 'HK').toUpperCase() === market);
       const patch = {
         name: data.name || undefined,
-        price: typeof data.price === 'number' ? data.price : undefined,
-        prevClose: typeof data.prevClose === 'number' ? data.prevClose : undefined,
+        price: typeof data.price === 'number' && data.price > 0 ? data.price : undefined,
+        prevClose: typeof data.prevClose === 'number' && data.prevClose > 0 ? data.prevClose : undefined,
         fxRate: market === 'US' && typeof data.fxToHkd === 'number' ? sanitizeUsdToHkd(data.fxToHkd) : undefined
       };
       if (idx >= 0) {
@@ -1306,6 +1341,7 @@
         state.equities.push({
           rowId: uid(), broker: '', market, ticker: clean, name: data.name || '',
           shares: 0, avgCost: 0, price: data.price || 0, prevClose: data.prevClose || 0,
+          manualTotalFee: 0,
           fxRate: market === 'US' ? sanitizeUsdToHkd(data.fxToHkd || getDefaultUsdFx()) : 1,
           _origin: 'manual'
         });
@@ -1559,7 +1595,6 @@
 
     document.addEventListener('input', e => {
       const t = e.target;
-      // 供款紀錄輸入時不整表重繪，確保按 Tab 順暢跳至下一格
       if (t?.dataset?.pkind === 'mp') {
         const p = state.propCfg.payments.find(x => x.rowId === t.dataset.id);
         if (!p) return;
@@ -1567,23 +1602,15 @@
         if (f === 'date') {
           p.date = normalizeDateStr(t.value);
           const matched = findScheduleForMonth(p.date);
-          if (matched) {
-            p.period = matched.period ?? p.period;
-            p.days = matched.days ?? p.days;
-            p.annualRate = matched.annualRate ?? p.annualRate;
-            p.openingBalance = matched.openingBalance ?? p.openingBalance;
-            p.payment = matched.payment ?? p.payment;
-            p.interest = matched.interest ?? p.interest;
-            p.principal = matched.principal ?? p.principal;
-            p.closingBalance = matched.closingBalance ?? p.closingBalance;
-            const tr = t.closest('tr');
+          const fields = ['period','days','annualRate','openingBalance','payment','interest','principal','closingBalance'];
+          const tr = t.closest('tr');
+          fields.forEach(k => {
+            p[k] = matched ? (matched[k] ?? '') : '';
             if (tr) {
-              ['period','days','annualRate','openingBalance','payment','interest','principal','closingBalance'].forEach(k => {
-                const inp = tr.querySelector(`[data-f="${k}"]`);
-                if (inp) inp.value = p[k] ?? '';
-              });
+              const inp = tr.querySelector(`[data-f="${k}"]`);
+              if (inp) inp.value = p[k];
             }
-          }
+          });
         } else if (f === 'annualRate') {
           p.annualRate = t.value;
         } else {
@@ -1610,7 +1637,7 @@
         renderAll();
         return;
       }
-      const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','qty','fee','gross','sharesIssued','convPrice'];
+      const numFields = ['balance','fxRate','hkd','usd','usdFx','shares','avgCost','price','manualTotalFee','qty','fee','gross','sharesIssued','convPrice'];
       if (numFields.includes(f)) {
         const raw = String(t.value || '');
         if (raw === '' || raw.endsWith('.')) return;
@@ -1645,7 +1672,7 @@
       const f = t.dataset.f;
       if (t.dataset.kind === 'd' && f === 'ccy') {
         if (row.ccy === 'HKD') row.fxRate = 1;
-        else row.fxRate = ''; // 清空舊幣種匯率（避免殘留 USD 7.8）
+        else row.fxRate = '';
         fetchSingleFx(row.ccy, row.rowId);
         return;
       }
@@ -1660,7 +1687,7 @@
       renderAll();
     });
 
-    ['propertyVal','mortgageLtv','mortgageDebt'].forEach(id => $(id)?.addEventListener('input', () => { renderPropertySummaryAndContribution(); renderOverview(); }));
+    ['propertyVal','mortgageLtv'].forEach(id => $(id)?.addEventListener('input', () => { renderPropertySummaryAndContribution(); renderOverview(); }));
     $('payer1Name')?.addEventListener('input', e => { state.propCfg.payer1Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
     $('payer2Name')?.addEventListener('input', e => { state.propCfg.payer2Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
     $('payer1DownPayment')?.addEventListener('input', e => { state.propCfg.payer1DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertySummaryAndContribution(); });
@@ -1677,13 +1704,13 @@
         period: m ? (m.period ?? '') : '',
         days: m ? (m.days ?? '') : '',
         annualRate: m ? (m.annualRate ?? '') : '',
-        openingBalance: m ? (m.openingBalance ?? 0) : 0,
-        payment: m ? (m.payment ?? 0) : 0,
-        interest: m ? (m.interest ?? 0) : 0,
-        principal: m ? (m.principal ?? 0) : 0,
-        closingBalance: m ? (m.closingBalance ?? 0) : 0,
-        payer1Amt: 0,
-        payer2Amt: 0
+        openingBalance: m ? (m.openingBalance ?? '') : '',
+        payment: m ? (m.payment ?? '') : '',
+        interest: m ? (m.interest ?? '') : '',
+        principal: m ? (m.principal ?? '') : '',
+        closingBalance: m ? (m.closingBalance ?? '') : '',
+        payer1Amt: '',
+        payer2Amt: ''
       });
       savePropCfg();
       renderPropertyView();
@@ -1695,7 +1722,7 @@
     $('addCardBtn')?.addEventListener('click', () => { state.cards.push({ rowId: uid(), alias: '', last4: '', dueDate: '', repayDate: '', paid: false, balance: 0 }); renderAll(); });
     $('addBrokerCashBtn')?.addEventListener('click', () => { state.brokerCash.push({ rowId: uid(), broker: '', hkd: 0, usd: 0, usdFx: 7.78 }); renderAll(); });
     $('addEquityBtn')?.addEventListener('click', () => {
-      state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', name: '', shares: 0, avgCost: 0, price: 0, prevClose: 0, fxRate: 1, _origin: 'manual' });
+      state.equities.push({ rowId: uid(), broker: '', market: 'HK', ticker: '', name: '', shares: 0, avgCost: 0, price: 0, prevClose: 0, manualTotalFee: 0, fxRate: 1, _origin: 'manual' });
       renderStocksView();
       renderOverview();
       setStatus('已新增一筆手動持倉。');
