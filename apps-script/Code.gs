@@ -11,6 +11,17 @@ const SHEET_NAMES = {
   hkHolidays: 'HkHolidays'
 };
 
+const MORTGAGE_SCHEDULE_HEADERS = [
+  'period', 'dueDate', 'annualRate', 'openingBalance',
+  'payment', 'interest', 'principal', 'closingBalance'
+];
+
+const MORTGAGE_PAYMENTS_HEADERS = [
+  'rowId', 'date', 'period', 'annualRate', 'openingBalance',
+  'payment', 'interest', 'principal', 'closingBalance',
+  'payer1Amt', 'payer2Amt'
+];
+
 const HK_HOLIDAY_PAGE_URL = 'https://www.gov.hk/tc/about/abouthk/holiday/';
 
 function doGet(e) {
@@ -61,13 +72,30 @@ function getOrCreateSheet_(name, headers) {
   let sh = ss.getSheetByName(name);
   if (!sh) sh = ss.insertSheet(name);
   if (headers && headers.length) {
-    const firstRow = sh.getRange(1, 1, 1, headers.length).getValues()[0];
-    const hasHeader = firstRow.some(v => String(v || '').trim() !== '');
-    if (!hasHeader) {
-      sh.getRange(1, 1, 1, headers.length).setValues([headers]);
-    }
+    ensureSheetHeaders_(sh, headers);
   }
   return sh;
+}
+
+function ensureSheetHeaders_(sh, headers) {
+  const lastCol = Math.max(sh.getLastColumn(), headers.length);
+  const firstRow = sh.getLastRow() >= 1
+    ? sh.getRange(1, 1, 1, lastCol).getValues()[0]
+    : [];
+  const hasAnyHeader = firstRow.some(v => String(v || '').trim() !== '');
+  if (!hasAnyHeader) {
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]);
+    return headers;
+  }
+
+  const normalizedExisting = firstRow.map(h => String(h || '').trim());
+  const missing = headers.filter(h => normalizedExisting.indexOf(h) === -1);
+  if (missing.length) {
+    const startCol = normalizedExisting.length + 1;
+    sh.getRange(1, startCol, 1, missing.length).setValues([missing]);
+    return normalizedExisting.concat(missing);
+  }
+  return normalizedExisting;
 }
 
 function readSheetObjects_(name) {
@@ -84,6 +112,154 @@ function readSheetObjects_(name) {
       headers.forEach((h, i) => { if (h) obj[h] = r[i]; });
       return obj;
     });
+}
+
+function toNum_(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  const s = String(v ?? '').replace(/[,$\sHKDhkd%]/g, '').trim();
+  if (!s) return 0;
+  const n = Number(s);
+  return isFinite(n) ? n : 0;
+}
+
+function hasValue_(v) {
+  return v !== undefined && v !== null && String(v).trim() !== '';
+}
+
+function pickAlias_(obj, aliases) {
+  for (let i = 0; i < aliases.length; i++) {
+    const k = aliases[i];
+    if (Object.prototype.hasOwnProperty.call(obj, k) && hasValue_(obj[k])) {
+      return obj[k];
+    }
+  }
+  const keys = Object.keys(obj || {});
+  for (let i = 0; i < aliases.length; i++) {
+    const target = String(aliases[i]).replace(/\s+/g, '').toLowerCase();
+    const found = keys.find(k => String(k).replace(/\s+/g, '').toLowerCase() === target);
+    if (found && hasValue_(obj[found])) return obj[found];
+  }
+  return '';
+}
+
+function normalizeRateStr_(v) {
+  if (!hasValue_(v)) return '';
+  if (typeof v === 'number' && isFinite(v)) {
+    const pct = v > 0 && v < 1 ? v * 100 : v;
+    return `${Number(pct.toFixed(4))}%`;
+  }
+  const s = String(v).trim();
+  if (s.endsWith('%')) return s;
+  const n = Number(s.replace(/[,$\s]/g, ''));
+  if (!isFinite(n)) return s;
+  const pct = n > 0 && n < 1 ? n * 100 : n;
+  return `${Number(pct.toFixed(4))}%`;
+}
+
+function normalizeMortgageSchedule_(rows) {
+  return (rows || []).map((r, idx) => {
+    const periodRaw = pickAlias_(r, ['period', '期數']);
+    const period = hasValue_(periodRaw) ? periodRaw : (idx + 1);
+    const dueDate = normalizeIsoDate_(pickAlias_(r, ['dueDate', 'date', '還款日期', '繳款日']));
+    const annualRate = normalizeRateStr_(pickAlias_(r, ['annualRate', '適用年利率', '年利率', '利率']));
+    const openingBalance = toNum_(pickAlias_(r, ['openingBalance', '期初本金餘額', '期初餘額']));
+    const payment = toNum_(pickAlias_(r, ['payment', '每月還款額', '應繳']));
+    const interest = toNum_(pickAlias_(r, ['interest', '償還利息', '利息部分']));
+    const principalRaw = pickAlias_(r, ['principal', '償還本金', '本金部分']);
+    const principal = hasValue_(principalRaw) ? toNum_(principalRaw) : Number((payment - interest).toFixed(2));
+    const closingRaw = pickAlias_(r, ['closingBalance', '期末剩餘本金', '期末餘額']);
+    const closingBalance = hasValue_(closingRaw)
+      ? toNum_(closingRaw)
+      : (openingBalance ? Number((openingBalance - principal).toFixed(2)) : 0);
+
+    return {
+      period,
+      dueDate,
+      annualRate,
+      openingBalance,
+      payment,
+      interest,
+      principal,
+      closingBalance
+    };
+  });
+}
+
+function normalizeMortgagePayments_(payments, schedule) {
+  const schedNorm = normalizeMortgageSchedule_(schedule || []);
+  const byPeriod = {};
+  const byDate = {};
+
+  schedNorm.forEach(s => {
+    const pKey = String(s.period ?? '').trim();
+    if (pKey) byPeriod[pKey] = s;
+    const dKey = normalizeIsoDate_(s.dueDate);
+    if (dKey) byDate[dKey] = s;
+  });
+
+  return (payments || []).map((r, idx) => {
+    const date = normalizeIsoDate_(pickAlias_(r, ['date', 'dueDate', '日期', '還款日期', '繳款日']));
+    const periodRaw = pickAlias_(r, ['period', '期數']);
+    const matched = (hasValue_(periodRaw) && byPeriod[String(periodRaw).trim()]) || (date && byDate[date]) || null;
+
+    const period = hasValue_(periodRaw)
+      ? periodRaw
+      : (matched ? matched.period : '');
+
+    const rateRaw = pickAlias_(r, ['annualRate', '適用年利率', '年利率', '利率']);
+    const annualRate = hasValue_(rateRaw)
+      ? normalizeRateStr_(rateRaw)
+      : (matched ? matched.annualRate : '');
+
+    const openRaw = pickAlias_(r, ['openingBalance', '期初本金餘額', '期初餘額']);
+    const openingBalance = hasValue_(openRaw)
+      ? toNum_(openRaw)
+      : (matched ? toNum_(matched.openingBalance) : 0);
+
+    const payRaw = pickAlias_(r, ['payment', '每月還款額', '應繳']);
+    const payment = hasValue_(payRaw)
+      ? toNum_(payRaw)
+      : (matched ? toNum_(matched.payment) : 0);
+
+    const intRaw = pickAlias_(r, ['interest', '償還利息', '利息部分']);
+    const interest = hasValue_(intRaw)
+      ? toNum_(intRaw)
+      : (matched ? toNum_(matched.interest) : 0);
+
+    const prinRaw = pickAlias_(r, ['principal', '償還本金', '本金部分']);
+    const principal = hasValue_(prinRaw)
+      ? toNum_(prinRaw)
+      : (matched ? toNum_(matched.principal) : Number((payment - interest).toFixed(2)));
+
+    const closeRaw = pickAlias_(r, ['closingBalance', '期末剩餘本金', '期末餘額']);
+    const closingBalance = hasValue_(closeRaw)
+      ? toNum_(closeRaw)
+      : (matched && hasValue_(matched.closingBalance)
+          ? toNum_(matched.closingBalance)
+          : (openingBalance ? Number((openingBalance - principal).toFixed(2)) : 0));
+
+    const rowIdRaw = pickAlias_(r, ['rowId', 'id']);
+    const rowId = hasValue_(rowIdRaw)
+      ? String(rowIdRaw).trim()
+      : `mp_${date || 'row'}_${period || (idx + 1)}`;
+
+    const payer1Amt = toNum_(pickAlias_(r, ['payer1Amt', 'payer1', '供款人1']));
+    const payer2Amt = toNum_(pickAlias_(r, ['payer2Amt', 'payer2', '供款人2']));
+
+    return {
+      rowId,
+      date,
+      period,
+      annualRate,
+      openingBalance,
+      payment,
+      interest,
+      principal,
+      closingBalance,
+      payer1Amt,
+      payer2Amt
+    };
+  });
 }
 
 function replaceRowsByDate_(sheetName, headers, snapDate, rows) {
@@ -125,6 +301,11 @@ function normalizeIsoDate_(val) {
 }
 
 function handleBootstrap_() {
+  const rawSchedule = readSheetObjects_(SHEET_NAMES.mortgageSchedule);
+  const rawPayments = readSheetObjects_(SHEET_NAMES.mortgagePayments);
+  const mortgageSchedule = normalizeMortgageSchedule_(rawSchedule);
+  const mortgagePayments = normalizeMortgagePayments_(rawPayments, mortgageSchedule);
+
   return {
     ok: true,
     snapshots: readSheetObjects_(SHEET_NAMES.snapshots),
@@ -134,8 +315,8 @@ function handleBootstrap_() {
     equities: readSheetObjects_(SHEET_NAMES.equities),
     trades: readSheetObjects_(SHEET_NAMES.trades),
     dividends: readSheetObjects_(SHEET_NAMES.dividends),
-    mortgageSchedule: readSheetObjects_(SHEET_NAMES.mortgageSchedule),
-    mortgagePayments: readSheetObjects_(SHEET_NAMES.mortgagePayments)
+    mortgageSchedule,
+    mortgagePayments
   };
 }
 
@@ -156,24 +337,29 @@ function handleSyncAll_(body) {
   replaceRowsByDate_(SHEET_NAMES.trades, ['rowId','snapDate','date','broker','market','ticker','side','qty','price','fee'], d, (body.trades || []).map(x => ({ ...x, snapDate: d })));
   replaceRowsByDate_(SHEET_NAMES.dividends, ['rowId','snapDate','date','broker','market','ticker','type','ccy','gross','sharesIssued','convPrice','fee','note'], d, (body.dividends || []).map(x => ({ ...x, snapDate: d })));
 
+  let effectiveSchedule = normalizeMortgageSchedule_(readSheetObjects_(SHEET_NAMES.mortgageSchedule));
+
   if (Array.isArray(body.mortgageSchedule)) {
-    const hdr = ['period','dueDate','annualRate','openingBalance','payment','interest','principal','closingBalance'];
+    const hdr = MORTGAGE_SCHEDULE_HEADERS;
     const sh = getOrCreateSheet_(SHEET_NAMES.mortgageSchedule, hdr);
+    const normSched = normalizeMortgageSchedule_(body.mortgageSchedule);
+    effectiveSchedule = normSched;
     sh.clearContents();
     sh.getRange(1, 1, 1, hdr.length).setValues([hdr]);
-    if (body.mortgageSchedule.length) {
-      const rows = body.mortgageSchedule.map(r => hdr.map(h => r[h] ?? ''));
+    if (normSched.length) {
+      const rows = normSched.map(r => hdr.map(h => r[h] ?? ''));
       sh.getRange(2, 1, rows.length, hdr.length).setValues(rows);
     }
   }
 
   if (Array.isArray(body.mortgagePayments)) {
-    const hdr = ['rowId','date','period','annualRate','openingBalance','payment','interest','principal','closingBalance','payer1Amt','payer2Amt'];
+    const hdr = MORTGAGE_PAYMENTS_HEADERS;
     const sh = getOrCreateSheet_(SHEET_NAMES.mortgagePayments, hdr);
+    const normPayments = normalizeMortgagePayments_(body.mortgagePayments, effectiveSchedule);
     sh.clearContents();
     sh.getRange(1, 1, 1, hdr.length).setValues([hdr]);
-    if (body.mortgagePayments.length) {
-      const rows = body.mortgagePayments.map(r => hdr.map(h => r[h] ?? ''));
+    if (normPayments.length) {
+      const rows = normPayments.map(r => hdr.map(h => r[h] ?? ''));
       sh.getRange(2, 1, rows.length, hdr.length).setValues(rows);
     }
   }
@@ -312,14 +498,12 @@ function handleFxRate_(from, to, dateStr) {
     } catch {}
   }
 
-  // Fallback 1: Yahoo Finance (excellent CNY/HKD & historical coverage)
   const yahoo = fetchYahooFx_(f, t, targetDate);
   if (yahoo && yahoo.rate > 0) {
     cache.put(cacheKey, JSON.stringify(yahoo), targetDate < Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd') ? 24 * 3600 : 3600);
     return { ok: true, from: f, to: t, ...yahoo };
   }
 
-  // Fallback 2: frankfurter.app
   const today = Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
   const isHistorical = targetDate < today;
   if (isHistorical) {
@@ -357,7 +541,6 @@ function handleFxRate_(from, to, dateStr) {
     }
   } catch (e) {}
 
-  // Fallback 3: open.er-api.com (no key, covers CNY/HKD)
   try {
     const url = `https://open.er-api.com/v6/latest/${encodeURIComponent(f)}`;
     const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
@@ -440,7 +623,7 @@ function mapScheduleRow_(headers, row) {
   const principalRaw = getCol(['償還本金', '本金部分', 'Principal']);
   const principal = principalRaw !== '' ? toNum(principalRaw) : Number((payment - interest).toFixed(2));
   const rateRaw = String(getCol(['適用年利率', '年利率', 'Rate']) || '').trim();
-  const annualRate = rateRaw ? (rateRaw.endsWith('%') ? rateRaw : `${rateRaw}%`) : '';
+  const annualRate = rateRaw ? normalizeRateStr_(rateRaw) : '';
 
   return {
     period: getCol(['期數', 'Period']),
