@@ -67,7 +67,7 @@ function doPost(e) {
       return jsonOut_(initDatabaseSheets());
     }
     if (action === 'deleteSnapshot') {
-      return jsonOut_(handleDeleteSnapshot_(body.snapDate));
+      return jsonOut_(handleDeleteSnapshot_(body.snapDate, Boolean(body.clearMortgage)));
     }
     if (action === 'parseMortgageSchedule') {
       return jsonOut_(handleParseMortgageSchedule_(body));
@@ -105,11 +105,16 @@ function readSheetObjects_(name) {
   const vals = sh.getDataRange().getValues();
   if (vals.length < 2) return [];
   const headers = vals[0].map(h => String(h || '').trim());
+  const dateCols = ['snapDate', 'date', 'dueDate', 'repayDate'];
   return vals.slice(1)
     .filter(r => r.some(v => String(v ?? '').trim() !== ''))
     .map(r => {
       const obj = {};
-      headers.forEach((h, i) => { if (h) obj[h] = r[i]; });
+      headers.forEach((h, i) => {
+        if (!h) return;
+        const val = r[i];
+        obj[h] = dateCols.indexOf(h) >= 0 ? normalizeIsoDate_(val) : val;
+      });
       return obj;
     });
 }
@@ -153,6 +158,12 @@ function replaceRowsByDate_(sheetName, headers, snapDate, rows) {
   if (finalRows.length) {
     sh.getRange(2, 1, finalRows.length, headers.length).setValues(finalRows);
   }
+}
+
+function clearSheetKeepHeader_(sheetName, headers) {
+  const sh = getOrCreateSheet_(sheetName, headers);
+  sh.clearContents();
+  sh.getRange(1, 1, 1, headers.length).setValues([headers]);
 }
 
 function normalizeIsoDate_(val) {
@@ -228,7 +239,7 @@ function handleSyncAll_(body) {
   return { ok: true, snapDate: d };
 }
 
-function handleDeleteSnapshot_(snapDate) {
+function handleDeleteSnapshot_(snapDate, clearMortgage) {
   const d = normalizeIsoDate_(snapDate);
   if (!d) return { ok: false, error: '缺少 snapDate' };
   replaceRowsByDate_(SHEET_NAMES.snapshots, SHEET_HEADERS.snapshots, d, []);
@@ -238,7 +249,12 @@ function handleDeleteSnapshot_(snapDate) {
   replaceRowsByDate_(SHEET_NAMES.equities, SHEET_HEADERS.equities, d, []);
   replaceRowsByDate_(SHEET_NAMES.trades, SHEET_HEADERS.trades, d, []);
   replaceRowsByDate_(SHEET_NAMES.dividends, SHEET_HEADERS.dividends, d, []);
-  return { ok: true, snapDate: d };
+  if (clearMortgage) {
+    clearSheetKeepHeader_(SHEET_NAMES.mortgageSchedule, SHEET_HEADERS.mortgageSchedule);
+    clearSheetKeepHeader_(SHEET_NAMES.mortgagePayments, SHEET_HEADERS.mortgagePayments);
+    clearSheetKeepHeader_(SHEET_NAMES.mortgageConfig, SHEET_HEADERS.mortgageConfig);
+  }
+  return { ok: true, snapDate: d, clearedMortgage: Boolean(clearMortgage) };
 }
 
 function handleHkHolidays_(yearParam) {
