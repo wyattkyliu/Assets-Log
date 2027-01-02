@@ -23,8 +23,8 @@
   const SYS_TZ = detectTimeZone();
 
   const MODE_LABELS = {
-    include_equity: '含物業（我貢獻本金／扣卡數）',
-    include_gross: '含物業（我貢獻本金／扣按揭與卡數）',
+    include_equity: '含物業（已償還本金/淨權益）',
+    include_gross: '含物業（估值總額）',
     exclude_property: '不含物業（剔除樓價與按揭）'
   };
 
@@ -110,6 +110,9 @@
     payer1Name: '自己',
     payer2Name: '另一人',
     payer1DownPayment: 0,
+    payer1DownPrincipal: 0,
+    payer1DownMisc: 0,
+    rebate: 0,
     payer2DownPayment: 0,
     ratioPayer1: 50,
     schedule: [],
@@ -170,6 +173,21 @@
   const last4Only = v => String(v || '').replace(/\D/g, '').slice(-4);
   const setStatus = msg => { const el = $('statusBar'); if (el) el.textContent = msg; };
   const setSyncBadge = msg => { const el = $('syncBadge'); if (el) el.textContent = msg; };
+
+  function recalcPayer1Misc() {
+    const total = Number(state.propCfg.payer1DownPayment || 0);
+    const principal = Number(state.propCfg.payer1DownPrincipal || 0);
+    const rebate = Number(state.propCfg.rebate || 0);
+    const misc = Number((total - principal - rebate).toFixed(2));
+    state.propCfg.payer1DownMisc = misc;
+    if ($('payer1DownMisc')) $('payer1DownMisc').value = misc;
+  }
+
+  function getOwnPropertyContribution() {
+    const downPrincipal = Number(state.propCfg.payer1DownPrincipal || 0);
+    const paidPrincipal = state.propCfg.payments.reduce((s, p) => s + Number(p.principal || 0), 0);
+    return Math.max(0, downPrincipal + paidPrincipal);
+  }
 
   function sanitizeUsdToHkd(fx, allowOfflineFallback = false) {
     const n = Number(fx);
@@ -486,72 +504,27 @@
     const mortgageDebt = Number(src.mortgageDebt || 0);
     const cardDebt = cards.reduce((s, c) => s + (c.paid ? 0 : Number(c.balance || 0)), 0);
 
-    const totalAssets = cashTotal + equitiesVal + bondsVal + propertyVal;
-    const totalLiabilities = mortgageDebt + cardDebt;
+    const ownPropVal = Number(src.ownPropVal ?? getOwnPropertyContribution());
+    const totalAssets = cashTotal + equitiesVal + bondsVal + ownPropVal;
+    const totalLiabilities = cardDebt;
     const netWorth = totalAssets - totalLiabilities;
-    const propertyEquity = Math.max(0, propertyVal - mortgageDebt);
+    const propertyEquity = ownPropVal;
 
     return {
       ...src, snapDate, deposits, cards, brokerCash, equities, trades, dividends, ...buckets,
       brokerCashHkd, cashTotal, equitiesHkVal, equitiesUsVal, equitiesUsValUsd, equitiesVal,
-      bondsVal, propertyVal, propertyEquity, mortgageDebt, cardDebt, totalAssets, totalLiabilities, netWorth
+      bondsVal, propertyVal, propertyEquity, ownPropVal, mortgageDebt, cardDebt, totalAssets, totalLiabilities, netWorth
     };
-  }
-
-  function getMyPropertyContribution(snap) {
-    const pv = Number(snap?.propertyVal || 0);
-    if (pv <= 0) return 0;
-    const p1Down = Math.max(0, Number(state.propCfg?.payer1DownPayment || 0));
-    const p1Monthly = (state.propCfg?.payments || []).reduce((s, p) => s + Number(p.payer1Amt || 0), 0);
-    return Math.min(pv, Math.max(0, p1Down + p1Monthly));
   }
 
   function getModeMetrics(snap, mode) {
     const liquidAssets = snap.cashTotal + snap.equitiesVal + snap.bondsVal;
-    const myProp = getMyPropertyContribution(snap);
+    const ownProp = Number(snap.ownPropVal ?? getOwnPropertyContribution());
     if (mode === 'exclude_property') {
       return { totalAssets: liquidAssets, totalLiabilities: snap.cardDebt, netWorth: liquidAssets - snap.cardDebt };
     }
-    if (mode === 'include_gross') {
-      const totalAssets = liquidAssets + myProp;
-      const totalLiabilities = snap.mortgageDebt + snap.cardDebt;
-      return { totalAssets, totalLiabilities, netWorth: totalAssets - totalLiabilities };
-    }
-    const totalAssets = liquidAssets + myProp;
-    return { totalAssets, totalLiabilities: snap.cardDebt, netWorth: totalAssets - snap.cardDebt };
-  }
-
-  function findScheduleForMonth(dateStr) {
-    const ym = normalizeDateStr(dateStr).slice(0, 7);
-    if (!ym) return null;
-    return state.propCfg.schedule.find(r => normalizeDateStr(r.dueDate).slice(0, 7) === ym) || null;
-  }
-
-  function normalizeMortgagePaymentRow(raw) {
-    const p = raw && typeof raw === 'object' ? raw : {};
-    const date = normalizeDateStr(p.date || p.dueDate || '');
-    const payment = Number(p.payment ?? 0);
-    const interest = Number(p.interest ?? 0);
-    const principalRaw = p.principal;
-    const principal = (principalRaw !== '' && principalRaw !== undefined && principalRaw !== null)
-      ? Number(principalRaw)
-      : calcPrincipal(payment, interest);
-    const payer1Amt = Number(p.payer1Amt ?? 0);
-    const payer2Amt = Number(p.payer2Amt ?? 0);
-    const matched = findScheduleForMonth(date);
-    return {
-      rowId: p.rowId || uid(),
-      date,
-      period: p.period ?? (matched ? (matched.period ?? '') : ''),
-      annualRate: formatRatePercent(p.annualRate ?? (matched ? matched.annualRate : '')),
-      openingBalance: p.openingBalance ?? (matched ? (matched.openingBalance ?? '') : ''),
-      payment: isFinite(payment) ? payment : 0,
-      interest: isFinite(interest) ? interest : 0,
-      principal: isFinite(Number(principal)) ? Number(principal) : 0,
-      closingBalance: p.closingBalance ?? (matched ? (matched.closingBalance ?? '') : ''),
-      payer1Amt: isFinite(payer1Amt) ? payer1Amt : 0,
-      payer2Amt: isFinite(payer2Amt) ? payer2Amt : 0
-    };
+    // 含物業（已償還本金/淨權益）與含物業（估值總額）均只計算供款人 1 首期（本金部份）＋已償還按揭本金
+    return { totalAssets: liquidAssets + ownProp, totalLiabilities: snap.cardDebt, netWorth: liquidAssets + ownProp - snap.cardDebt };
   }
 
   function showChartTooltip(e, html) {
@@ -1000,7 +973,8 @@
         ['貸款本金總額 (HK$)', fmtHkd(loanPrincipalTotal), ''],
         ['全期利息（還款表加總）', fmtHkd(totalSchedInterest), 'neg'],
         ['本金數目（首期+已償還本金）', fmtHkd(totalPrincipalPaid), 'pos'],
-        ['剩餘利息（全期-已償還利息）', fmtHkd(remainingInterest), 'neg']
+        ['剩餘利息（全期-已償還利息）', fmtHkd(remainingInterest), 'neg'],
+        ['本人計入淨資產（本金首期+已還本金）', fmtHkd(getOwnPropertyContribution()), 'pos']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
 
@@ -1119,7 +1093,7 @@
         ['按月增長', growth, ''],
         ['股票現值（HK+US）', stockKpi, ''],
         ['港股 / 美股現值', hkUsKpi, ''],
-        ['物業估值', fmtCcy(convertAmount(latest.propertyVal, 'HKD', overviewCcy, usdFx), overviewCcy), ''],
+        ['本人計入物業權益', fmtCcy(convertAmount(latest.ownPropVal, 'HKD', overviewCcy, usdFx), overviewCcy), ''],
         ['債券資產', fmtCcy(convertAmount(latest.bondsVal, 'HKD', overviewCcy, usdFx), overviewCcy), '']
       ].map(([l, v, c]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value ${c}">${v}</div></div>`).join('');
     }
@@ -1168,8 +1142,8 @@
       { label: '債券', hkdValue: latest.bondsVal, dualText: fmtHkd(latest.bondsVal) }
     ];
     if (mode !== 'exclude_property') {
-      const myProp = getMyPropertyContribution(latest);
-      pieItems.push({ label: '物業（我貢獻）', hkdValue: myProp, dualText: fmtHkd(myProp) });
+      const pv = Number(latest.ownPropVal || 0);
+      pieItems.push({ label: '物業（本人本金權益）', hkdValue: pv, dualText: fmtHkd(pv) });
     }
     drawPie('pieChart', 'pieLegend', pieItems, it => dispCcy === 'DUAL' ? it.dualText : fmtCcy(convertAmount(it.hkdValue, 'HKD', overviewCcy, usdFx), overviewCcy));
 
@@ -1204,9 +1178,11 @@
 
   function collectSnapshot() {
     const dStr = normalizeDateStr($('snapDate')?.value) || localDateStr();
+    const ownPropVal = getOwnPropertyContribution();
     return computeSnapshot({
       snapDate: dStr,
       propertyVal: Number($('propertyVal')?.value || 0),
+      ownPropVal,
       bondsVal: Number($('bondsVal')?.value || 0),
       mortgageDebt: Number($('mortgageDebt')?.value || 0),
       notes: '',
@@ -1259,14 +1235,18 @@
           trades: snap.trades,
           dividends: snap.dividends,
           mortgageSchedule: state.propCfg.schedule,
-          mortgagePayments: state.propCfg.payments.map(p => ({
-            date: normalizeDateStr(p.date),
-            payment: Number(p.payment || 0),
-            principal: Number(p.principal || 0),
-            interest: Number(p.interest || 0),
-            payer1Amt: Number(p.payer1Amt || 0),
-            payer2Amt: Number(p.payer2Amt || 0)
-          }))
+          mortgagePayments: state.propCfg.payments,
+          mortgageConfig: {
+            ltv: state.propCfg.ltv,
+            payer1Name: state.propCfg.payer1Name,
+            payer2Name: state.propCfg.payer2Name,
+            payer1DownPayment: state.propCfg.payer1DownPayment,
+            payer1DownPrincipal: state.propCfg.payer1DownPrincipal,
+            payer1DownMisc: state.propCfg.payer1DownMisc,
+            rebate: state.propCfg.rebate,
+            payer2DownPayment: state.propCfg.payer2DownPayment,
+            ratioPayer1: state.propCfg.ratioPayer1
+          }
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -1328,6 +1308,17 @@
     }
   }
 
+  function applyPropCfgToInputs() {
+    if ($('mortgageLtv')) $('mortgageLtv').value = state.propCfg.ltv ?? 80;
+    if ($('payer1Name')) $('payer1Name').value = state.propCfg.payer1Name || '自己';
+    if ($('payer2Name')) $('payer2Name').value = state.propCfg.payer2Name || '另一人';
+    if ($('payer1DownPayment')) $('payer1DownPayment').value = state.propCfg.payer1DownPayment || 0;
+    if ($('payer1DownPrincipal')) $('payer1DownPrincipal').value = state.propCfg.payer1DownPrincipal || 0;
+    if ($('propertyRebate')) $('propertyRebate').value = state.propCfg.rebate || 0;
+    if ($('payer1DownMisc')) $('payer1DownMisc').value = state.propCfg.payer1DownMisc || 0;
+    if ($('payer2DownPayment')) $('payer2DownPayment').value = state.propCfg.payer2DownPayment || 0;
+  }
+
   async function pullFromSheet(silent = false) {
     if (!state.apiUrl) {
       if (!silent) setStatus('請先填寫 Google Apps Script Web App URL。');
@@ -1373,12 +1364,24 @@
         state.dividends = dedupeDividends(latest.dividends);
       }
       if (Array.isArray(data.mortgageSchedule) && data.mortgageSchedule.length) {
-        state.propCfg.schedule = data.mortgageSchedule.map(r => ({ ...r, annualRate: formatRatePercent(r.annualRate) }));
+        state.propCfg.schedule = data.mortgageSchedule.map(r => ({
+          ...r,
+          annualRate: formatRatePercent(r.annualRate)
+        }));
       }
-      if (Array.isArray(data.mortgagePayments)) {
-        state.propCfg.payments = data.mortgagePayments
-          .filter(p => normalizeDateStr(p.date || p.dueDate || '') || Number(p.payment || 0) > 0 || Number(p.payer1Amt || 0) > 0 || Number(p.payer2Amt || 0) > 0)
-          .map(normalizeMortgagePaymentRow);
+      if (Array.isArray(data.mortgagePayments) && data.mortgagePayments.length) {
+        state.propCfg.payments = data.mortgagePayments.map(p => ({
+          ...p,
+          rowId: p.rowId || uid(),
+          annualRate: formatRatePercent(p.annualRate)
+        }));
+      }
+      if (data.mortgageConfig && typeof data.mortgageConfig === 'object') {
+        state.propCfg = {
+          ...state.propCfg,
+          ...data.mortgageConfig
+        };
+        applyPropCfgToInputs();
       }
       savePropCfg();
       safeStorageSet(STORAGE_KEY, JSON.stringify(state.snapshots));
@@ -1646,13 +1649,18 @@
       state.propCfg.schedule = Array.isArray(data.schedule)
         ? data.schedule.map(r => ({ ...r, annualRate: formatRatePercent(r.annualRate) }))
         : [];
-      state.propCfg.payments = state.propCfg.payments.map(normalizeMortgagePaymentRow);
       savePropCfg();
-      renderPropertyView();
+      renderPropertySummaryAndContribution();
       setStatus(`已抓取 ${state.propCfg.schedule.length} 期還款表。`);
     } catch (err) {
       setStatus(`抓取還款表失敗：${err.message}`);
     }
+  }
+
+  function findScheduleForMonth(dateStr) {
+    const ym = normalizeDateStr(dateStr).slice(0, 7);
+    if (!ym) return null;
+    return state.propCfg.schedule.find(r => normalizeDateStr(r.dueDate).slice(0, 7) === ym) || null;
   }
 
   function toggleDrawer(forceState) {
@@ -1876,6 +1884,7 @@
         }
         savePropCfg();
         renderPropertySummaryAndContribution();
+        renderOverview();
         return;
       }
 
@@ -1945,7 +1954,31 @@
     ['propertyVal','mortgageLtv'].forEach(id => $(id)?.addEventListener('input', () => { renderPropertySummaryAndContribution(); renderOverview(); }));
     $('payer1Name')?.addEventListener('input', e => { state.propCfg.payer1Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
     $('payer2Name')?.addEventListener('input', e => { state.propCfg.payer2Name = e.target.value; savePropCfg(); renderPropertySummaryAndContribution(); });
-    $('payer1DownPayment')?.addEventListener('input', e => { state.propCfg.payer1DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertySummaryAndContribution(); renderOverview(); });
+    $('payer1DownPayment')?.addEventListener('input', e => {
+      state.propCfg.payer1DownPayment = Number(e.target.value || 0);
+      recalcPayer1Misc();
+      savePropCfg();
+      renderPropertySummaryAndContribution();
+      renderOverview();
+    });
+    $('payer1DownPrincipal')?.addEventListener('input', e => {
+      state.propCfg.payer1DownPrincipal = Number(e.target.value || 0);
+      recalcPayer1Misc();
+      savePropCfg();
+      renderPropertySummaryAndContribution();
+      renderOverview();
+    });
+    $('propertyRebate')?.addEventListener('input', e => {
+      state.propCfg.rebate = Number(e.target.value || 0);
+      recalcPayer1Misc();
+      savePropCfg();
+      renderPropertySummaryAndContribution();
+    });
+    $('payer1DownMisc')?.addEventListener('input', e => {
+      state.propCfg.payer1DownMisc = Number(e.target.value || 0);
+      savePropCfg();
+      renderPropertySummaryAndContribution();
+    });
     $('payer2DownPayment')?.addEventListener('input', e => { state.propCfg.payer2DownPayment = Number(e.target.value || 0); savePropCfg(); renderPropertySummaryAndContribution(); });
     $('contribRatioSlider')?.addEventListener('input', e => { state.propCfg.ratioPayer1 = Number(e.target.value); savePropCfg(); renderPropertySummaryAndContribution(); });
     $('parseScheduleBtn')?.addEventListener('click', parseMortgageSchedule);
@@ -2044,7 +2077,7 @@
     $('printBtn')?.addEventListener('click', () => window.print());
     $('exportCsvBtn')?.addEventListener('click', () => {
       const mode = $('globalModeSelect')?.value || 'include_equity';
-      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsValUsd','equitiesVal','bondsVal','propertyVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth'];
+      const cols = ['snapDate','cashTotal','brokerCashHkd','equitiesHkVal','equitiesUsValUsd','equitiesVal','bondsVal','propertyVal','ownPropVal','mortgageDebt','cardDebt','totalAssets','totalLiabilities','netWorth'];
       const csv = [
         cols.join(','),
         ...state.snapshots.map(s => {
@@ -2075,16 +2108,11 @@
 
     try {
       if ($('tzBadge')) $('tzBadge').textContent = SYS_TZ;
-      if ($('mortgageLtv')) $('mortgageLtv').value = state.propCfg.ltv ?? 80;
-      if ($('payer1Name')) $('payer1Name').value = state.propCfg.payer1Name || '自己';
-      if ($('payer2Name')) $('payer2Name').value = state.propCfg.payer2Name || '另一人';
-      if ($('payer1DownPayment')) $('payer1DownPayment').value = state.propCfg.payer1DownPayment || 0;
-      if ($('payer2DownPayment')) $('payer2DownPayment').value = state.propCfg.payer2DownPayment || 0;
+      applyPropCfgToInputs();
 
       const raw = safeStorageGet(STORAGE_KEY) || safeStorageGet('hk_wealth_snapshots_v11') || safeStorageGet('hk_wealth_snapshots_v10');
       const parsed = safeJsonParse(raw, []);
       state.snapshots = Array.isArray(parsed) ? parsed.map(computeSnapshot) : [];
-      state.propCfg.payments = state.propCfg.payments.map(normalizeMortgagePaymentRow);
       const latest = state.snapshots[state.snapshots.length - 1];
       if (latest) {
         if ($('snapDate')) $('snapDate').value = latest.snapDate;
