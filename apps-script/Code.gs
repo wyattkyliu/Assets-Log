@@ -7,8 +7,11 @@ const SHEET_NAMES = {
   trades: 'Trades',
   dividends: 'Dividends',
   mortgageSchedule: 'MortgageSchedule',
-  mortgagePayments: 'MortgagePayments'
+  mortgagePayments: 'MortgagePayments',
+  hkHolidays: 'HkHolidays'
 };
+
+const HK_HOLIDAY_PAGE_URL = 'https://www.gov.hk/tc/about/abouthk/holiday/';
 
 function doGet(e) {
   try {
@@ -19,6 +22,9 @@ function doGet(e) {
     }
     if (action === 'stockQuote') {
       return jsonOut_(handleStockQuote_(p.market, p.ticker, p.date, p.mode));
+    }
+    if (action === 'hkHolidays') {
+      return jsonOut_(handleHkHolidays_(p.year));
     }
     return jsonOut_(handleBootstrap_());
   } catch (err) {
@@ -188,17 +194,120 @@ function handleDeleteSnapshot_(snapDate) {
   return { ok: true, snapDate: d };
 }
 
+function handleHkHolidays_(yearParam) {
+  const year = String(yearParam || Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy')).trim();
+  const cache = CacheService.getScriptCache();
+  const cacheKey = `hk_holidays_${year}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      const parsed = JSON.parse(cached);
+      if (Array.isArray(parsed) && parsed.length) return { ok: true, year, dates: parsed, source: 'cache' };
+    } catch {}
+  }
+
+  const datesSet = {};
+  try {
+    const res = UrlFetchApp.fetch(HK_HOLIDAY_PAGE_URL, { muteHttpExceptions: true });
+    const html = res.getContentText() || '';
+
+    const icsMatches = html.match(/https?:\/\/[^\s"'<>]+\.ics|\/[^\s"'<>]+\.ics/gi) || [];
+    icsMatches.forEach(rawUrl => {
+      const fullUrl = rawUrl.startsWith('http') ? rawUrl : `https://www.gov.hk${rawUrl}`;
+      if (year && fullUrl.indexOf(year) === -1) return;
+      try {
+        const icsRes = UrlFetchApp.fetch(fullUrl, { muteHttpExceptions: true });
+        const icsText = icsRes.getContentText() || '';
+        const dtMatches = icsText.match(/DTSTART[^:\r\n]*:(\d{8})/g) || [];
+        dtMatches.forEach(m => {
+          const d8 = m.slice(-8);
+          datesSet[`${d8.slice(0,4)}-${d8.slice(4,6)}-${d8.slice(6,8)}`] = true;
+        });
+      } catch {}
+    });
+
+    const cjkDates = html.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g) || [];
+    cjkDates.forEach(txt => {
+      const m = txt.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
+      if (m) datesSet[`${m[1]}-${('0'+m[2]).slice(-2)}-${('0'+m[3]).slice(-2)}`] = true;
+    });
+  } catch (e) {}
+
+  const dates = Object.keys(datesSet).sort();
+  if (dates.length) {
+    cache.put(cacheKey, JSON.stringify(dates), 6 * 3600);
+    const sh = getOrCreateSheet_(SHEET_NAMES.hkHolidays, ['date', 'year']);
+    const existing = readSheetObjects_(SHEET_NAMES.hkHolidays);
+    const mergedMap = {};
+    existing.forEach(r => { if (r.date) mergedMap[normalizeIsoDate_(r.date)] = String(r.year || ''); });
+    dates.forEach(d => { mergedMap[d] = d.slice(0, 4); });
+    const allRows = Object.keys(mergedMap).sort().map(d => [d, mergedMap[d]]);
+    sh.clearContents();
+    sh.getRange(1, 1, 1, 2).setValues([['date', 'year']]);
+    if (allRows.length) sh.getRange(2, 1, allRows.length, 2).setValues(allRows);
+    return { ok: true, year, dates, source: 'gov_hk' };
+  }
+
+  const sheetDates = readSheetObjects_(SHEET_NAMES.hkHolidays)
+    .map(r => normalizeIsoDate_(r.date))
+    .filter(d => !year || d.indexOf(year) === 0);
+  return { ok: sheetDates.length > 0, year, dates: sheetDates, source: 'sheet' };
+}
+
 function handleFxRate_(from, to, dateStr) {
   const f = String(from || 'USD').toUpperCase();
   const t = String(to || 'HKD').toUpperCase();
-  if (f === t) return { ok: true, from: f, to: t, rate: 1 };
+  const targetDate = normalizeIsoDate_(dateStr) || Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+  if (f === t) return { ok: true, from: f, to: t, rate: 1, effectiveDate: targetDate, fallback: false };
+
+  const cache = CacheService.getScriptCache();
+  const cacheKey = `fx_${f}_${t}_${targetDate}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      const obj = JSON.parse(cached);
+      if (obj && Number(obj.rate) > 0) return { ok: true, from: f, to: t, ...obj };
+    } catch {}
+  }
+
+  const today = Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+  const isHistorical = targetDate < today;
+
+  if (isHistorical) {
+    const startObj = new Date(`${targetDate}T00:00:00Z`);
+    startObj.setUTCDate(startObj.getUTCDate() - 10);
+    const startDate = Utilities.formatDate(startObj, 'UTC', 'yyyy-MM-dd');
+    try {
+      const url = `https://api.frankfurter.app/${startDate}..${encodeURIComponent(targetDate)}?from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`;
+      const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      const data = JSON.parse(res.getContentText() || '{}');
+      const ratesByDate = data && data.rates ? data.rates : {};
+      const dates = Object.keys(ratesByDate).sort();
+      if (dates.length) {
+        const effDate = dates[dates.length - 1];
+        const rate = Number(ratesByDate[effDate] && ratesByDate[effDate][t]);
+        if (rate && isFinite(rate)) {
+          const payload = { rate, effectiveDate: effDate, fallback: effDate !== targetDate };
+          cache.put(cacheKey, JSON.stringify(payload), 24 * 3600);
+          return { ok: true, from: f, to: t, ...payload };
+        }
+      }
+    } catch (e) {}
+  }
+
   try {
     const url = `https://api.frankfurter.app/latest?from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`;
     const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     const data = JSON.parse(res.getContentText() || '{}');
     const rate = data && data.rates && Number(data.rates[t]);
-    if (rate && isFinite(rate)) return { ok: true, from: f, to: t, rate };
+    const effDate = normalizeIsoDate_(data && data.date) || today;
+    if (rate && isFinite(rate)) {
+      const payload = { rate, effectiveDate: effDate, fallback: isHistorical };
+      cache.put(cacheKey, JSON.stringify(payload), 3600);
+      return { ok: true, from: f, to: t, ...payload };
+    }
   } catch (e) {}
+
   return { ok: false, from: f, to: t, error: 'FX fetch failed' };
 }
 
@@ -227,7 +336,7 @@ function handleStockQuote_(market, ticker, dateStr, mode) {
   let hkdToUsd = 0;
   if (mkt === 'US') {
     const fxRes = handleFxRate_('USD', 'HKD', dateStr);
-    fxToHkd = fxRes.ok ? Number(fxRes.rate) : 7.78;
+    fxToHkd = fxRes.ok ? Number(fxRes.rate) : 0;
   }
   const hkdRes = handleFxRate_('HKD', 'USD', dateStr);
   if (hkdRes.ok) hkdToUsd = Number(hkdRes.rate);
