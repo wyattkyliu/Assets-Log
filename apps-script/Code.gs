@@ -11,6 +11,11 @@ const SHEET_NAMES = {
   hkHolidays: 'HkHolidays'
 };
 
+const SHEET_ALIASES = {
+  mortgageSchedule: ['Mortgage_Schedule', 'MortgageSchedule'],
+  mortgagePayments: ['Mortgage_Payments', 'MortgagePayments']
+};
+
 const MORTGAGE_SCHEDULE_HEADERS = [
   'period', 'dueDate', 'annualRate', 'openingBalance',
   'payment', 'interest', 'principal', 'closingBalance'
@@ -67,10 +72,26 @@ function jsonOut_(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-function getOrCreateSheet_(name, headers) {
+function resolveSheetName_(primaryName, aliases) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sh = ss.getSheetByName(name);
-  if (!sh) sh = ss.insertSheet(name);
+  const candidates = (aliases && aliases.length) ? aliases : [primaryName];
+  // 優先回傳已存在且有資料（>=2列）的分頁
+  for (let i = 0; i < candidates.length; i++) {
+    const sh = ss.getSheetByName(candidates[i]);
+    if (sh && sh.getLastRow() >= 2) return candidates[i];
+  }
+  // 其次回傳已存在的分頁
+  for (let i = 0; i < candidates.length; i++) {
+    if (ss.getSheetByName(candidates[i])) return candidates[i];
+  }
+  return primaryName;
+}
+
+function getOrCreateSheet_(name, headers, aliases) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const resolved = resolveSheetName_(name, aliases);
+  let sh = ss.getSheetByName(resolved);
+  if (!sh) sh = ss.insertSheet(resolved);
   if (headers && headers.length) {
     ensureSheetHeaders_(sh, headers);
   }
@@ -88,7 +109,7 @@ function ensureSheetHeaders_(sh, headers) {
     return headers;
   }
 
-  const normalizedExisting = firstRow.map(h => String(h || '').trim());
+  const normalizedExisting = firstRow.map(h => String(h || '').trim()).filter(Boolean);
   const missing = headers.filter(h => normalizedExisting.indexOf(h) === -1);
   if (missing.length) {
     const startCol = normalizedExisting.length + 1;
@@ -98,9 +119,10 @@ function ensureSheetHeaders_(sh, headers) {
   return normalizedExisting;
 }
 
-function readSheetObjects_(name) {
+function readSheetObjects_(name, aliases) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sh = ss.getSheetByName(name);
+  const resolved = resolveSheetName_(name, aliases);
+  const sh = ss.getSheetByName(resolved);
   if (!sh) return [];
   const vals = sh.getDataRange().getValues();
   if (vals.length < 2) return [];
@@ -247,6 +269,7 @@ function normalizeMortgagePayments_(payments, schedule) {
     const payer2Amt = toNum_(pickAlias_(r, ['payer2Amt', 'payer2', '供款人2']));
 
     return {
+      ...r,
       rowId,
       date,
       period,
@@ -301,8 +324,8 @@ function normalizeIsoDate_(val) {
 }
 
 function handleBootstrap_() {
-  const rawSchedule = readSheetObjects_(SHEET_NAMES.mortgageSchedule);
-  const rawPayments = readSheetObjects_(SHEET_NAMES.mortgagePayments);
+  const rawSchedule = readSheetObjects_(SHEET_NAMES.mortgageSchedule, SHEET_ALIASES.mortgageSchedule);
+  const rawPayments = readSheetObjects_(SHEET_NAMES.mortgagePayments, SHEET_ALIASES.mortgagePayments);
   const mortgageSchedule = normalizeMortgageSchedule_(rawSchedule);
   const mortgagePayments = normalizeMortgagePayments_(rawPayments, mortgageSchedule);
 
@@ -337,11 +360,11 @@ function handleSyncAll_(body) {
   replaceRowsByDate_(SHEET_NAMES.trades, ['rowId','snapDate','date','broker','market','ticker','side','qty','price','fee'], d, (body.trades || []).map(x => ({ ...x, snapDate: d })));
   replaceRowsByDate_(SHEET_NAMES.dividends, ['rowId','snapDate','date','broker','market','ticker','type','ccy','gross','sharesIssued','convPrice','fee','note'], d, (body.dividends || []).map(x => ({ ...x, snapDate: d })));
 
-  let effectiveSchedule = normalizeMortgageSchedule_(readSheetObjects_(SHEET_NAMES.mortgageSchedule));
+  let effectiveSchedule = normalizeMortgageSchedule_(readSheetObjects_(SHEET_NAMES.mortgageSchedule, SHEET_ALIASES.mortgageSchedule));
 
   if (Array.isArray(body.mortgageSchedule)) {
-    const hdr = MORTGAGE_SCHEDULE_HEADERS;
-    const sh = getOrCreateSheet_(SHEET_NAMES.mortgageSchedule, hdr);
+    const sh = getOrCreateSheet_(SHEET_NAMES.mortgageSchedule, MORTGAGE_SCHEDULE_HEADERS, SHEET_ALIASES.mortgageSchedule);
+    const hdr = ensureSheetHeaders_(sh, MORTGAGE_SCHEDULE_HEADERS);
     const normSched = normalizeMortgageSchedule_(body.mortgageSchedule);
     effectiveSchedule = normSched;
     sh.clearContents();
@@ -353,8 +376,8 @@ function handleSyncAll_(body) {
   }
 
   if (Array.isArray(body.mortgagePayments)) {
-    const hdr = MORTGAGE_PAYMENTS_HEADERS;
-    const sh = getOrCreateSheet_(SHEET_NAMES.mortgagePayments, hdr);
+    const sh = getOrCreateSheet_(SHEET_NAMES.mortgagePayments, MORTGAGE_PAYMENTS_HEADERS, SHEET_ALIASES.mortgagePayments);
+    const hdr = ensureSheetHeaders_(sh, MORTGAGE_PAYMENTS_HEADERS);
     const normPayments = normalizeMortgagePayments_(body.mortgagePayments, effectiveSchedule);
     sh.clearContents();
     sh.getRange(1, 1, 1, hdr.length).setValues([hdr]);
