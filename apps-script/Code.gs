@@ -168,8 +168,9 @@ function clearSheetKeepHeader_(sheetName, headers) {
 
 function normalizeIsoDate_(val) {
   if (!val) return '';
+  const tz = Session.getScriptTimeZone() || 'Asia/Hong_Kong';
   if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
-    return Utilities.formatDate(val, Session.getScriptTimeZone() || 'Asia/Hong_Kong', 'yyyy-MM-dd');
+    return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
   }
   const s = String(val).trim();
   const m = s.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
@@ -258,7 +259,8 @@ function handleDeleteSnapshot_(snapDate, clearMortgage) {
 }
 
 function handleHkHolidays_(yearParam) {
-  const year = String(yearParam || Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy')).trim();
+  const tz = Session.getScriptTimeZone() || 'Asia/Hong_Kong';
+  const year = String(yearParam || Utilities.formatDate(new Date(), tz, 'yyyy')).trim();
   const cache = CacheService.getScriptCache();
   const cacheKey = `hk_holidays_${year}`;
   const cached = cache.get(cacheKey);
@@ -318,6 +320,7 @@ function handleHkHolidays_(yearParam) {
 }
 
 function fetchYahooFx_(from, to, targetDate) {
+  const tz = Session.getScriptTimeZone() || 'Asia/Hong_Kong';
   const sym = `${from}${to}=X`;
   try {
     const endObj = new Date(`${targetDate}T23:59:59Z`);
@@ -341,7 +344,7 @@ function fetchYahooFx_(from, to, targetDate) {
     for (let i = 0; i < ts.length; i++) {
       const c = Number(closes[i]);
       if (!isFinite(c) || c <= 0) continue;
-      const d = Utilities.formatDate(new Date(ts[i] * 1000), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+      const d = Utilities.formatDate(new Date(ts[i] * 1000), tz, 'yyyy-MM-dd');
       if (d <= targetDate && (!bestDate || d >= bestDate)) {
         bestDate = d;
         bestRate = c;
@@ -352,7 +355,7 @@ function fetchYahooFx_(from, to, targetDate) {
     }
     const metaPrice = Number(result.meta && result.meta.regularMarketPrice);
     if (isFinite(metaPrice) && metaPrice > 0) {
-      const today = Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+      const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
       return { rate: metaPrice, effectiveDate: today, fallback: targetDate < today, source: 'yahoo_meta' };
     }
   } catch (e) {}
@@ -360,9 +363,10 @@ function fetchYahooFx_(from, to, targetDate) {
 }
 
 function handleFxRate_(from, to, dateStr) {
+  const tz = Session.getScriptTimeZone() || 'Asia/Hong_Kong';
   const f = String(from || 'USD').toUpperCase();
   const t = String(to || 'HKD').toUpperCase();
-  const targetDate = normalizeIsoDate_(dateStr) || Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+  const targetDate = normalizeIsoDate_(dateStr) || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
   if (f === t) return { ok: true, from: f, to: t, rate: 1, effectiveDate: targetDate, fallback: false, source: 'same' };
 
   const cache = CacheService.getScriptCache();
@@ -377,11 +381,11 @@ function handleFxRate_(from, to, dateStr) {
 
   const yahoo = fetchYahooFx_(f, t, targetDate);
   if (yahoo && yahoo.rate > 0) {
-    cache.put(cacheKey, JSON.stringify(yahoo), targetDate < Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd') ? 24 * 3600 : 3600);
+    cache.put(cacheKey, JSON.stringify(yahoo), targetDate < Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd') ? 24 * 3600 : 3600);
     return { ok: true, from: f, to: t, ...yahoo };
   }
 
-  const today = Utilities.formatDate(new Date(), 'Asia/Hong_Kong', 'yyyy-MM-dd');
+  const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
   const isHistorical = targetDate < today;
   if (isHistorical) {
     const startObj = new Date(`${targetDate}T00:00:00Z`);
